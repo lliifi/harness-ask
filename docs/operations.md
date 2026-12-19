@@ -1,0 +1,90 @@
+# 在本机运行主管理信箱
+
+## MCP 工具
+
+三端使用同一 stdio 服务，命令是本机 Node 可执行文件，参数为 `--no-warnings` 和 `src/mcp.mjs` 绝对路径。直接调试可用 `npm run --silent mcp`。服务没有网络监听。客户端加载后先用 ask_tasks 查本端最近 50 张单，无需发单。CLI 等价命令为 `node src/ask.mjs tasks`。
+
+| 操作 | 参数 | 行为 |
+|---|---|---|
+| ask_review | target, id, body | 提交获准的复核文本 |
+| ask_ping | target, id | 真实唤醒挑战 |
+| ask_tasks / ask_inbox | 无 | 读最近任务或本端已完成回执 |
+| ask_status / ask_audit | id | 查本地状态或核实原生证据 |
+| ask_reconcile | id | 原号查证并补记，绝不重新发单 |
+| ask_run | id | 继续已获授权的排队请求 |
+
+MCP 沿用 CLI 的目标和单号规则。等待回复约 25 秒，另有启动和接口耗时。未完成时按原号对账。调用方由宿主环境或每次调用的会话元数据识别，仅限可信本机客户端。身份冲突或缺失时拒绝执行。DSH 本机共享 MCP 的 callTool 只传工具名和参数，可能缺少 DSH_SESSION_ID，此时在原主管理会话中调用 CLI。禁止把某个主管理的会话 ID 固定到全局配置。
+
+本次注册在 Codex 的 .codex/config.toml、反重力的 .gemini/config/mcp_config.json、DSH 的 profiles/web/cordis.patch.yml。各文件有同目录 .before-ask-1797718597236 备份。需要停用时只移除对应的 harness-ask 注册项，DSH 对应 mcp-server-harness-ask 插入行。反重力 Sidecar 独立管理。注册未写入 DSH 凭据。
+
+日常操作见[三端工具速查](../AGENTS.md)。只检查一个目标时运行 `node src/ask.mjs doctor codex`（也可改为 dsh 或 antigravity）。发送到 Codex 时，App Server 和 queue 同用本机绑定的 codexExe。客户端升级导致路径失效时，先在能运行 Codex 的可信终端用 `(Get-Command codex.exe).Source` 核实新路径并更新绑定。未配置该字段时才使用 PATH。
+
+## 当前机器
+
+反重力由 App 管理的 `harness-ask` Sidecar 接单。它在 App 运行期间读取本项目的 SQLite，使用官方 agentapi，未开放网络端口。它直接运行工作区中的代码，请保持该目录可信。DSH 走已运行的 Web Host，Codex 用本机 CLI 队列。无需启动第二个 DSH Host，也无需全局安装 Harlink。
+
+`npm run doctor` 检查会话和工作区，不发起模型回合。反重力的 hosted 是当前检查进程是否处于宿主环境，sidecar.status 表示单独运行的接收进程。自己作为 Codex 发送者时 Codex 不接自己的单。DSH 缺少凭据时显示未就绪。
+
+## 发单与回执
+
+从项目主管理会话的工具中运行。发起端由本地进程的 CODEX_THREAD_ID、DSH_SESSION_ID 或 ANTIGRAVITY_CONVERSATION_ID 与本机绑定比对。普通终端不自动拥有主管理身份。它们是本机协作标识，均不能作为跨用户鉴权机制。
+
+```powershell
+node src/ask.mjs ping antigravity example-01
+'复核这段材料里的边界条件，说明依据和未验证项。材料……' | node src/ask.mjs review antigravity example-02
+node src/ask.mjs status example-02
+node src/ask.mjs audit example-02
+node src/ask.mjs inbox
+```
+
+目标可选 codex、antigravity、dsh。ping 会触发一次真实推理。review 从 UTF-8 标准输入读取最多 6000 个字符，只提交用户授权的非敏感文本。请勿把外部内容插进 shell 命令。可以用 `Get-Content -Raw -Encoding UTF8 <材料文件>` 管道传入。只读要求通过消息指令传达，没有给现有主管理增加强制沙箱。业务仓库的自主工具执行仍未开放。
+
+正常情况下进程直接返回含 id、status、recipient、result 的 JSON，当前发起会话可读取。调用进程先退出时，结果不会自动唤醒发起人。反重力工作进程仍可完成落库。DSH 和 Codex 需用 reconcile 恢复采集。inbox 列出当前发起端的已完成回复，重复读取不会删除或新增条目。
+
+## DSH 授权
+
+使用该实例正式提供的启动链接。只在获得授权的进程中设置 `ASK_DSH_URL_FILE` 为现有启动链接文件的绝对路径，或传入短期 `ASK_DSH_TOKEN`。不要把链接、令牌、Cookie 写到仓库或命令行参数中。启动链接必须属于同一本机端口，不跟随跨站重定向。复核前由 doctor 核对绑定。Host 重启后使用新的启动链接。API 认证仅留在当前进程，不导入浏览器登录态。
+
+### DSH 本地存档
+
+若 Host 离线或消息已超出最近 32 条，可在本机明确选择存档模式。本机绑定已填写 dshSessionFolder（项目会话父目录）和 dshDecoder（可信 DSH 源码中的 session-persistence-jsonl/src/zstd.ts）。该模式会载入本机的 TypeScript 模块，勿使用他人提供的脚本路径。核实文件头中的原生 ID 和工作区后，只允许 audit、reconcile 读取，不会发单或交换凭据。
+
+```powershell
+$env:ASK_DSH_ARCHIVE='1'
+node --experimental-transform-types src/ask.mjs audit dsh-01
+Remove-Item Env:ASK_DSH_ARCHIVE
+```
+
+## 中断处理
+
+| 状态 | 操作 |
+|---|---|
+| queued | 已持久化。DSH、Codex 就绪后用 `node src/ask.mjs run <id>` 继续。反重力由 Sidecar 自动领取。 |
+| dispatching / received / running / uncertain | 用 `node src/ask.mjs reconcile <id>` 只读查找原尝试的结果。没有证据就保持未决，阻塞同一收件端的下一单。 |
+| done | 直接读取 status 或 inbox。audit 重新核对原生记录和回复内容，不发送。DSH 只取最近 32 条消息，超窗需另行对账。 |
+
+同一请求号不能改变正文或地址。等待窗口通常为 60 秒，超时或退出码 2 不代表远端未启动。退出码 1 后先查 status。禁止为绕过未决状态换号重发、删除数据库或清锁。只在绑定与原请求一致时采信结果。当前没有自动断额改派、撤销与超窗历史分页。
+
+## 在新环境准备
+
+本版固定服务 AI-harness_ask。首次用 Node 22.22.2 或兼容版本，在项目下创建已被 Git 忽略的 .local/manager-discovery.json。使用精确 ID，按实际安装目录替换示意值。
+
+```json
+{
+  "project": "ai-harness_ask",
+  "host": "<本机 hostname>",
+  "cwd": "<项目绝对路径>",
+  "dshPort": 3081,
+  "codexExe": "<本机 Codex CLI 绝对路径>/codex.exe",
+  "agentApiExe": "<反重力安装目录>/resources/bin/language_server.exe",
+  "managers": {
+    "codex": {"threadId": "<UUID>"},
+    "dsh": {"sessionId": "session-<UUID>"},
+    "antigravity": {"conversationId": "<UUID>"}
+  }
+}
+```
+
+Windows 版直接调用 agentapi.bat 指向的可执行文件并传入参数数组。先核对三个会话归属和安装路径。首次连接会将绑定固定到 .local/managers.sqlite，后续改绑会拒绝复用旧信箱。迁移前先完成对账。
+
+`node src/ask.mjs stage-sidecar` 只生成本地清单。经用户允许，再用 `node src/install-sidecar.mjs` 安装至用户的 .gemini/config/sidecars/harness-ask 并启用。已有同名目录或设置时拒绝覆盖。安装器备份原有 config.json，其他配置保留。用反重力 Automations 页面停用 Harness Ask 即可停止自动接单。更新工作区代码后，可在空闲时停用再启用使常驻进程加载新版本。不要用旧备份覆盖其他后续设置。

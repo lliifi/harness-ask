@@ -1,0 +1,6 @@
+node_modules/
+.local/
+*.sqlite*
+.env*
+*.local.json
+*.log

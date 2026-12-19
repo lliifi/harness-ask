@@ -1,0 +1,13 @@
+{
+  "name": "ai-harness-ask",
+  "private": true,
+  "type": "module",
+  "engines": {"node": ">=22.13"},
+  "scripts": {
+    "test": "node --test",
+    "demo": "node src/demo.mjs",
+    "ask": "node src/ask.mjs",
+    "mcp": "node src/mcp.mjs",
+    "doctor": "node src/ask.mjs doctor"
+  }
+}

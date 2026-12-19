@@ -1,0 +1,160 @@
+// Windows adaptation of Harlink's Codex and Antigravity delivery paths.
+// See third_party/harlink/LICENSE. No Unix socket or credential forwarding.
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { randomUUID } from 'node:crypto'
+import { readFileSync, realpathSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { DatabaseSync } from 'node:sqlite'
+import { appServer } from './codex-rpc.mjs'
+import { agyResult, codexResult, dshResult, dshArchive, lines } from './evidence.mjs'
+
+export function workspace(actual, expected) {
+  if (!actual || realpathSync.native(actual) !== realpathSync.native(expected)) throw Error('workspace mismatch')
+}
+
+async function run(file, args) {
+  try {
+    await promisify(execFile)(file,args,{timeout:30000,windowsHide:true})
+  } catch {
+    // execFile errors may contain the entire message or process output.
+    throw Error('native command failed or timed out')
+  }
+}
+
+export function codex(threadId,cwd,exe='codex') {
+  let server
+  const read = async () => {
+    const {thread} = await server.rpc('thread/read',{threadId,includeTurns:true})
+    if (thread.id !== threadId || thread.parentThreadId || thread.ephemeral) throw Error('wrong Codex thread')
+    workspace(thread.cwd,cwd)
+    return thread.turns
+  }
+  return {
+    close:()=>server?.close(),
+    async inspect(){
+      server=appServer(120000,exe)
+      await server.initialize()
+      const turns = await read()
+      // notLoaded in an independent server is not proof of desktop idleness.
+      return {ready: threadId !== process.env.CODEX_THREAD_ID && turns.at(-1)?.status === 'completed',
+        last:turns.at(-1)?.status ?? 'empty'}
+    },
+    async send(prompt){
+      if (threadId === process.env.CODEX_THREAD_ID) throw Error('self delivery')
+      await run(exe,['queue','--thread',threadId,'--message',prompt])
+    },
+    async collect(prompt){ return codexResult(await read(),prompt) }
+  }
+}
+
+export function launchToken(path,port) {
+  if(!path) return
+  try {
+    const url=new URL(readFileSync(path,'utf8').trim())
+    if(!['127.0.0.1','localhost'].includes(url.hostname) || url.protocol!=='http:' ||
+       url.port!==String(port) || url.username || url.password || url.pathname!=='/' ||
+       url.searchParams.getAll('token').length!==1) throw Error()
+    return url.searchParams.get('token')
+  } catch {throw Error('invalid DSH launch URL or host')}
+}
+
+export function dsh(sessionId,cwd,port,token,request=fetch) {
+  if (!Number.isInteger(port) || port<1 || port>65535) throw Error('invalid DSH port')
+  const base='http://127.0.0.1:'+port
+  let cookie
+  async function connect(){
+    if (cookie) return
+    if (!token) throw Error('DSH launch token missing (ASK_DSH_TOKEN)')
+    const url=new URL('/connect',base)
+    url.searchParams.set('interactions','none')
+    url.searchParams.set('token',token)
+    const response=await request(url,{redirect:'manual',signal:AbortSignal.timeout(8000)})
+    const location=response.headers.get('location')
+    if(response.status!==302 || !location || new URL(location,base).origin!==base)
+      throw Error('DSH authentication failed')
+    cookie=response.headers.getSetCookie().map(v=>v.split(';')[0]).join('; ')
+    if(!cookie) throw Error('DSH API cookie missing')
+  }
+  async function rpc(name,args){
+    await connect()
+    const method='session/'+name, rpcId=randomUUID()
+    const response=await request(base+'/api/'+method,{
+      method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),
+      headers:{cookie,'content-type':'application/json'},
+      body:JSON.stringify({type:'client-request',rpcId,method,payload:{args}})
+    })
+    if(!response.ok) throw Error('DSH HTTP '+response.status)
+    const m=await response.json()
+    if(m.type!=='server-response' || m.rpcId!==rpcId || m.result?.ok!==true)
+      throw Error('DSH rejected '+method+' or mismatched response')
+    return m.result.value
+  }
+  return {
+    async inspect(){
+      const {items}=await rpc('list',{_request:{}})
+      const hits=items.filter(s=>s.sessionId===sessionId && !s.parentSessionId)
+      if(hits.length!==1) throw Error('DSH session missing or ambiguous')
+      workspace(hits[0].cwd,cwd)
+      return {ready:hits[0].running===false}
+    },
+    async send(prompt,requestId){
+      const result=await rpc('prompt',{request:{requestId,sessionId,mode:'queue',
+        content:[{type:'text',text:prompt}],clientTimeZone:Intl.DateTimeFormat().resolvedOptions().timeZone}})
+      if(result.accepted!==true) throw Error('DSH did not acknowledge')
+    },
+    async collect(prompt){
+      const {records}=await rpc('page',{request:{address:{kind:'session',sessionId},maxMessages:32}})
+      return dshResult(records.filter(r=>r.type==='event').map(r=>r.event),prompt)
+    }
+  }
+}
+
+export function offlineDsh(sessionId,cwd,folder,decoder) {
+  let events
+  return {
+    async inspect(){
+      const path=resolve(folder,sessionId,'session.v4.jsonl.zstd')
+      events=await dshArchive(path,decoder)
+      if(events[0]?.id!==sessionId) throw Error('DSH history mismatch')
+      workspace(events[0].cwd,cwd)
+      return {ready:false}
+    },
+    async collect(prompt){ return dshResult(events,prompt) }
+  }
+}
+
+export function antigravity(id,cwd,home,exe) {
+  const dir=resolve(home,'antigravity')
+  function inspect(){
+    const db=new DatabaseSync(resolve(dir,'conversation_summaries.db'),{readOnly:true})
+    try {
+      const row=db.prepare('SELECT workspace_uris, status, not_fully_idle, killed, parent_conversation_id FROM conversation_summaries WHERE conversation_id=?').get(id)
+      if(!row || row.parent_conversation_id || row.killed) throw Error('invalid Antigravity target')
+      const uris=JSON.parse(row.workspace_uris)
+      if(uris.length!==1) throw Error('ambiguous Antigravity workspace')
+      workspace(fileURLToPath(uris[0]),cwd)
+      return {idle:row.status==='CASCADE_RUN_STATUS_IDLE' && row.not_fully_idle===0,
+        hosted:Boolean(process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN)}
+    } finally { db.close() }
+  }
+  return {
+    async inspect(){
+      const state=inspect()
+      if(state.hosted) await run(exe,['agentapi','get-conversation-metadata',id])
+      return {...state,ready:state.idle && state.hosted}
+    },
+    async send(prompt){
+      const state=inspect()
+      if(!state.idle || !state.hosted) throw Error('Antigravity sidecar unavailable or busy')
+      // agentapi.bat delegates to this exe. Pass untrusted text as one argv, never via cmd.exe.
+      await run(exe,['agentapi','send-message','--as-user','--',id,prompt])
+    },
+    async collect(prompt){
+      if(!inspect().idle) return
+      const path=resolve(dir,'brain',id,'.system_generated/logs/transcript.jsonl')
+      return agyResult(lines(readFileSync(path,'utf8')),prompt)
+    }
+  }
+}
