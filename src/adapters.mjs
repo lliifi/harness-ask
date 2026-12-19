@@ -23,6 +23,17 @@ async function run(file, args) {
   }
 }
 
+export async function codexWorkspace(threadId,exe='codex'){
+  const server=appServer(30000,exe)
+  try {
+    await server.initialize()
+    const {thread}=await server.rpc('thread/read',{threadId,includeTurns:false})
+    if(thread.id!==threadId || thread.parentThreadId || thread.ephemeral || thread.source?.subAgent)
+      throw Error('wrong Codex thread')
+    return thread.cwd
+  } finally {server.close()}
+}
+
 export function codex(threadId,cwd,exe='codex') {
   let server
   const read = async () => {
@@ -91,13 +102,31 @@ export function dsh(sessionId,cwd,port,token,request=fetch) {
       throw Error('DSH rejected '+method+' or mismatched response')
     return m.result.value
   }
+  async function sessions(){
+    const {items}=await rpc('list',{_request:{}})
+    return items.filter(s=>!s.parentSessionId)
+  }
+  async function session(){
+    const hits=(await sessions()).filter(s=>s.sessionId===sessionId)
+    if(hits.length!==1) throw Error('DSH session missing or ambiguous')
+    return hits[0]
+  }
   return {
+    async named(title){
+      if(!title?.trim()) throw Error('missing DSH title')
+      const hits=(await sessions()).filter(s=>{
+        const value=s.projections?.values?.title
+        return (value?.title??value??s.title)===title
+      })
+      if(hits.length!==1) throw Error('DSH title missing or ambiguous')
+      const {sessionId,cwd}=hits[0]
+      return {sessionId,cwd}
+    },
+    async workspace(){return (await session()).cwd},
     async inspect(){
-      const {items}=await rpc('list',{_request:{}})
-      const hits=items.filter(s=>s.sessionId===sessionId && !s.parentSessionId)
-      if(hits.length!==1) throw Error('DSH session missing or ambiguous')
-      workspace(hits[0].cwd,cwd)
-      return {ready:hits[0].running===false}
+      const hit=await session()
+      workspace(hit.cwd,cwd)
+      return {ready:hit.running===false}
     },
     async send(prompt,requestId){
       const result=await rpc('prompt',{request:{requestId,sessionId,mode:'queue',
@@ -125,19 +154,26 @@ export function offlineDsh(sessionId,cwd,folder,decoder) {
   }
 }
 
-export function antigravity(id,cwd,home,exe) {
-  const dir=resolve(home,'antigravity')
-  function inspect(){
+function conversation(id,dir){
     const db=new DatabaseSync(resolve(dir,'conversation_summaries.db'),{readOnly:true})
     try {
       const row=db.prepare('SELECT workspace_uris, status, not_fully_idle, killed, parent_conversation_id FROM conversation_summaries WHERE conversation_id=?').get(id)
       if(!row || row.parent_conversation_id || row.killed) throw Error('invalid Antigravity target')
       const uris=JSON.parse(row.workspace_uris)
       if(uris.length!==1) throw Error('ambiguous Antigravity workspace')
-      workspace(fileURLToPath(uris[0]),cwd)
-      return {idle:row.status==='CASCADE_RUN_STATUS_IDLE' && row.not_fully_idle===0,
+      return {cwd:fileURLToPath(uris[0]),idle:row.status==='CASCADE_RUN_STATUS_IDLE' && row.not_fully_idle===0,
         hosted:Boolean(process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN)}
     } finally { db.close() }
+}
+export function antigravityWorkspace(id,home){
+  return conversation(id,resolve(home,'antigravity')).cwd
+}
+export function antigravity(id,cwd,home,exe) {
+  const dir=resolve(home,'antigravity')
+  function inspect(){
+    const {cwd:actual,...state}=conversation(id,dir)
+    workspace(actual,cwd)
+    return state
   }
   return {
     async inspect(){

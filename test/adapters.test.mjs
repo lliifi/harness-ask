@@ -31,7 +31,7 @@ test('DSH exchanges a launch token once, scopes the cookie to localhost and queu
     let value
     if(method==='session/list'){
       assert.deepEqual(payload.args,{_request:{}})
-      value={items:[{sessionId,cwd,running:false}]}
+      value={items:[{sessionId,cwd,running:false,projections:{values:{title:{title:'Manager'}}}}]}
     }else if(method==='session/prompt'){
       const {requestId,mode,content,sessionId:target}=payload.args.request
       assert.deepEqual([requestId,mode,content,target],['t1','queue',parts('request'),sessionId])
@@ -43,9 +43,11 @@ test('DSH exchanges a launch token once, scopes the cookie to localhost and queu
     return Response.json({type:'server-response',rpcId,result:{ok:true,value}})
   })
   assert.equal((await adapter.inspect()).ready,true)
+  assert.deepEqual(await adapter.named('Manager'),{sessionId,cwd})
+  await assert.rejects(adapter.named('Man'),/missing or ambiguous/)
   await adapter.send('request','t1')
   assert.deepEqual(await adapter.collect('request'),proof)
-  assert.deepEqual(log,['/connect','/api/session/list','/api/session/prompt','/api/session/page'])
+  assert.deepEqual(log,['/connect','/api/session/list','/api/session/list','/api/session/list','/api/session/prompt','/api/session/page'])
 })
 test('DSH rejects cross-host redirects, missing credentials and workspace mismatch',async()=>{
   const adapter=dsh(sessionId,cwd,3081,'dummy',async()=>new Response(null,{status:302,headers:{location:'https://example.org'}}))

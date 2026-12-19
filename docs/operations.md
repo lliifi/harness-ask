@@ -6,6 +6,8 @@
 
 | 操作 | 参数 | 行为 |
 |---|---|---|
+| ask_whoami | 无 | 返回工作区、当前端、当前会话是否为收件人及可用目标 |
+| ask_join | 无 | 登记当前会话为该项目本端收件人，重复调用不替换 |
 | ask_review | target, id, body | 提交获准的复核文本 |
 | ask_ping | target, id | 真实唤醒挑战 |
 | ask_tasks / ask_inbox | 无 | 读最近任务或本端已完成回执 |
@@ -18,6 +20,16 @@ MCP 沿用 CLI 的目标和单号规则。等待回复约 25 秒，另有启动�
 本次注册在 Codex 的 .codex/config.toml、反重力的 .gemini/config/mcp_config.json、DSH 的 profiles/web/cordis.patch.yml。各文件有同目录 .before-ask-1797718597236 备份。需要停用时只移除对应的 harness-ask 注册项，DSH 对应 mcp-server-harness-ask 插入行。反重力 Sidecar 独立管理。注册未写入 DSH 凭据。
 
 日常操作见[三端工具速查](../AGENTS.md)。只检查一个目标时运行 `node src/ask.mjs doctor codex`（也可改为 dsh 或 antigravity）。发送到 Codex 时，App Server 和 queue 同用本机绑定的 codexExe。客户端升级导致路径失效时，先在能运行 Codex 的可信终端用 `(Get-Command codex.exe).Source` 核实新路径并更新绑定。未配置该字段时才使用 PATH。
+
+## 业务项目
+
+CLI 对应命令为 `whoami` 和 `join`。在业务会话内用工具脚本的绝对路径调用。安装更新后重新加载 MCP 服务，工具列表应包含 ask_whoami。旧服务仍在运行时可直接用 CLI。反重力收件端需要重新加载新版 Sidecar。
+
+业务会话通过 Codex thread/read、反重力单工作区主会话元数据或 DSH session/list 核对真实目录。路径规范化后生成项目键，同名目录互相隔离。原工具项目仍锁定三个主管理。受信任的本机客户端中，同目录的主会话可发单，各自只查自己的任务。每端只有一个收件席位，登记冲突时停止，禁止自动改投。发单权限仍限用户批准的材料。
+
+收件人也可以由本机管理员在桌面端按项目和完整对话名唯一定位后，用 src/routes.mjs 的 registerRecipient 核对原生工作区并登记。跨目录 DSH 仅在明确授权时使用 registerDshBridge，传入指定原生会话、原生目录和业务目录。该会话双向使用业务信箱，收件前仍核对 DSH 原生目录。其他会话没有这条映射。工具调用参数不能指定发件身份、路径或映射。
+
+本机配置的可选 dshLaunchFiles 按指定 DSH 会话保存启动文件路径，环境变量优先。令牌只在请求时读取。撤销自动读取时删除对应路径项。不要提交 .local 目录。DSH 跨目录映射不使用工具项目的离线存档。
 
 ## 当前机器
 

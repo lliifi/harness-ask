@@ -18,6 +18,12 @@ export class Mailbox {
       );
       CREATE UNIQUE INDEX IF NOT EXISTS one_turn ON jobs(project,recipient)
         WHERE status IN ('dispatching','received','running','uncertain');
+      CREATE TABLE IF NOT EXISTS workspaces (
+        project TEXT PRIMARY KEY, cwd TEXT NOT NULL UNIQUE
+      );
+      CREATE TABLE IF NOT EXISTS dsh_routes (
+        project TEXT PRIMARY KEY, native TEXT NOT NULL UNIQUE, cwd TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS bindings (
         project TEXT, address TEXT, native TEXT UNIQUE NOT NULL,
         PRIMARY KEY(project,address)
