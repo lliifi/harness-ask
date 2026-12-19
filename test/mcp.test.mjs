@@ -97,4 +97,27 @@ test('shared MCP resolves a business Antigravity sender and replays only its own
   assert.equal(JSON.parse(replies[2]).result,'saved')
   assert.equal(replies[3],'unknown request')
   assert.match(replies[4],/ask_join/)
+  const issue=(toolCall,rootConversationId=conversationId)=>{
+    const child=spawnSync(process.execPath,['src/agy-hook.mjs'],{env,cwd:dir,encoding:'utf8',
+      input:JSON.stringify({hookEventName:'PreToolUse',conversationId,rootConversationId,workspacePaths:[cwd],toolCall})})
+    return JSON.parse(child.stdout)
+  }
+  const lazy={name:'call_mcp_tool',args:{ServerName:'harness-ask',ToolName:'ask_status',Arguments:{id:'original'}}}
+  assert.deepEqual(issue({...lazy,args:{ServerName:'other'}}),{})
+  assert.equal(issue(lazy,other).decision,'deny')
+  const args=issue(lazy).overwrite.Arguments
+  const eager=issue({name:'mcp_harness-ask_ask_whoami',args:{}}).overwrite
+  const callWith=(name,args)=>({method:'tools/call',params:{name,arguments:args}})
+  const checks=[{method:'initialize'},callWith('ask_status',args),callWith('ask_status',args),
+    callWith('ask_whoami',eager),callWith('ask_status',{...issue(lazy).overwrite.Arguments,id:'different'})]
+  const proc=spawnSync(process.execPath,['src/mcp.mjs'],{env,cwd:dir,encoding:'utf8',timeout:10000,
+    input:checks.map((m,id)=>JSON.stringify({jsonrpc:'2.0',id,...m})).join('\n')+'\n'})
+  const results=Object.fromEntries(proc.stdout.trim().split('\n').map(line=>{
+    const {id,result}=JSON.parse(line)
+    return [id,result]
+  }))
+  assert.equal(JSON.parse(results[1].content[0].text).result,'saved')
+  assert.equal(results[2].isError,true)
+  assert.equal(JSON.parse(results[3].content[0].text).caller,'antigravity')
+  assert.equal(results[4].isError,true)
 })

@@ -25,6 +25,14 @@ MCP 沿用 CLI 的目标和单号规则。等待回复约 25 秒，另有启动�
 
 CLI 对应命令为 `whoami` 和 `join`。在业务会话内用工具脚本的绝对路径调用。安装更新后重新加载 MCP 服务，工具列表应包含 ask_whoami。旧服务仍在运行时可直接用 CLI。反重力收件端需要重新加载新版 Sidecar。
 
+反重力更新后，在 **Plugins → Installed → MCP Servers → harness-ask → ⋯ → Restart** 单独重启服务。等到 Ready 后展开工具列表。0.3.0 有 10 个工具，包含 ask_whoami 和 ask_join。若仍是 8 个，或仍提示“仅在 AI-harness_ask 原主管理的项目终端执行”，先检查服务进程和注册脚本路径。重新打开对话不会保证重启 stdio 子进程。
+
+反重力共享 MCP 缺少会话身份时，先在可信工具目录运行 `node src/install-agy-hook.mjs` 安装 [PreToolUse 钩子](https://antigravity.google/docs/hooks/)，并按上面的路径重启 harness-ask 加载 0.3.1 或更高版本。安装器保留已存在的用户配置，向 ~/.gemini/config/hooks.json 添加 harness-ask-identity。卸载时只移除该项。钩子会接收共享 MCP 工具调用事件，其他服务的调用直接放行。保持工具目录可信。
+
+该钩子检查反重力主会话和工作区，在工具参数中注入一次性 askTicket。调用方始终省略这个字段。凭条绑定工具名和参数，60 秒有效，使用时原子删除。过期记录在下次访问时清理。临时库 .local/agy-tickets.sqlite 保存凭条摘要、参数摘要、会话 ID 和过期时间，不保存原文。钩子不自动批准工具调用。该机制面向同一用户下可信的本机进程。
+
+回到原业务会话调用 `ask_whoami()`。registered 仅表示当前会话是否为收件端，false 时依然能向 targets 发单。如果仍提示宿主未传会话身份，在该会话自己的原生终端按错误提示运行绝对路径的 CLI，禁止手填会话 ID。确认项目和 targets 后再用原号查单。原先在身份检查阶段被拒的请求没有入队，此时 `unknown request` 表示当前发起会话查不到该单。
+
 业务会话通过 Codex thread/read、反重力单工作区主会话元数据或 DSH session/list 核对真实目录。路径规范化后生成项目键，同名目录互相隔离。原工具项目仍锁定三个主管理。受信任的本机客户端中，同目录的主会话可发单，各自只查自己的任务。每端只有一个收件席位，登记冲突时停止，禁止自动改投。发单权限仍限用户批准的材料。
 
 收件人也可以由本机管理员在桌面端按项目和完整对话名唯一定位后，用 src/routes.mjs 的 registerRecipient 核对原生工作区并登记。跨目录 DSH 仅在明确授权时使用 registerDshBridge，传入指定原生会话、原生目录和业务目录。该会话双向使用业务信箱，收件前仍核对 DSH 原生目录。其他会话没有这条映射。工具调用参数不能指定发件身份、路径或映射。
