@@ -4,6 +4,7 @@ import {validNative} from './routes.mjs'
 const recipient='antigravity/manager'
 const invitation='Harness Ask 同项目收件邀请。仅当你已获用户指定为本项目反重力主管且确认愿意接收复核单时，调用 ask_join() 登记当前会话。否则请先向用户确认。此邀请不包含业务任务，不要执行或转发业务。'
 const recovery={
+  duplicate:'历史输入含同号。暂停待核实。用户确认误报后用 resume 和本次 digest，确认已手工提交后用 hold。',
   offline:'启动反重力并检查 Harness Ask Sidecar，恢复后按原号查状态。',
   outdated:'在反重力 Automations 重新加载 Harness Ask Sidecar。先核查历史排队单，禁止另行手发。',
   busy:'目标忙，等待空闲后自动检查，按原号查状态。',
@@ -17,7 +18,7 @@ const recovery={
   expired:'邀请已过期。确认仍需邀请后重新调用 invite。',
   changed:'目标名称、项目或绑定有变化，停止邀请并核对收件人。'
 }
-export const protocol=2
+export const protocol=3
 export function availability(beat){
   if(beat?.status!=='online') return 'offline'
   if(beat.protocol!==protocol) return 'outdated'
@@ -74,12 +75,13 @@ export async function processInvites(box,find,make){
 }
 
 export function queueInfo(box,j,beat){
+  if(j.status==='paused') return {...info('duplicate'),evidence:JSON.parse(j.receipt)}
   if(j.recipient!==recipient) return {}
   if(j.status==='uncertain') return info('uncertain')
   if(j.status==='held') return info('held')
   if(['dispatching','received','running'].includes(j.status)) return info(availability(beat)??'observing')
   if(j.status!=='queued') return {}
-  const q=box.db.prepare('SELECT reason FROM agy_queue WHERE project=? AND id=?').get(j.project,j.id)
+  const q=box.db.prepare('SELECT reason FROM agy_queue_v3 WHERE project=? AND id=?').get(j.project,j.id)
   const worker=availability(beat)
   if(!q) return {...info('legacy'),worker:worker??'online',workerAction:recovery[worker]}
   if(worker) return info(worker)
@@ -90,7 +92,7 @@ export function queueInfo(box,j,beat){
 
 export function arm(box,j){
   if(j.status==='queued' && j.recipient===recipient)
-    box.db.prepare("INSERT OR IGNORE INTO agy_queue(project,id,reason) VALUES(?,?,'pending')").run(j.project,j.id)
+    box.db.prepare("INSERT OR IGNORE INTO agy_queue_v3(project,id,reason) VALUES(?,?,'pending')").run(j.project,j.id)
 }
 
 export async function processQueue(box,homeProject,root,make){
@@ -98,20 +100,20 @@ export async function processQueue(box,homeProject,root,make){
   const next=db.prepare(`SELECT j.*,b.native,w.cwd,q.reason FROM jobs j
     JOIN bindings b ON b.project=j.project AND b.address=j.recipient
     LEFT JOIN workspaces w ON w.project=j.project
-    LEFT JOIN agy_queue q ON q.project=j.project AND q.id=j.id
+    LEFT JOIN agy_queue_v3 q ON q.project=j.project AND q.id=j.id
     WHERE j.recipient=? AND j.status NOT IN ('done','held') AND j.rowid=(
       SELECT min(rowid) FROM jobs WHERE project=j.project AND recipient=j.recipient AND status NOT IN ('done','held'))
     ORDER BY j.rowid`)
   for(const j of next.all(recipient)){
-    if(j.status==='queued' && !j.reason) continue
-    const note=value=>db.prepare('UPDATE agy_queue SET reason=? WHERE project=? AND id=?').run(value,j.project,j.id)
+    if(j.status==='paused' || (j.status==='queued' && !j.reason)) continue
+    const note=value=>db.prepare('UPDATE agy_queue_v3 SET reason=? WHERE project=? AND id=?').run(value,j.project,j.id)
     try{
       const adapter=make(j.native,j.project===homeProject?root:j.cwd)
       const result=await deliver(box,j,adapter,{timeout:0,background:true})
       if(result.status==='queued') note('busy')
       if(result.status==='received'){
         const now=Date.now()
-        const since=db.prepare('UPDATE agy_queue SET observed=coalesce(observed,?) WHERE project=? AND id=? RETURNING observed')
+        const since=db.prepare('UPDATE agy_queue_v3 SET observed=coalesce(observed,?) WHERE project=? AND id=? RETURNING observed')
           .get(now,j.project,j.id)
         if(since && now-since.observed>=60000)
           box.advance(result,'uncertain','no verified response before timeout')

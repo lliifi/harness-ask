@@ -8,10 +8,11 @@ export const validNative=(name,id)=>typeof id==='string' &&
   /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(name==='dsh'?id.slice(8):id)
 
 export async function route(box,base,identity,lookup,join=false){
-  const names=Object.keys(base.ids).filter(k=>identity[k]!=null)
+  const names=Object.keys(identity).filter(k=>identity[k]!=null)
   if(!names.length) throw Error('missing session identity')
   if(names.length!==1) throw Error('conflicting session identity')
   const name=names[0], native=identity[name]
+  if(!Object.hasOwn(base.ids,name)) throw Error('host disabled')
   if(!validNative(name,native)) throw Error('invalid session identity')
   if(base.ids[name]===native) return {...base,from:name+'/manager'}
   const result=await workspaceRoute(box,base,name,native,lookup,join)
@@ -77,11 +78,12 @@ async function workspaceRoute(box,base,name,native,lookup,join,expected,projectD
   const ids={}
   for(const row of db.prepare('SELECT address,native FROM bindings WHERE project=?').all(project)){
     const key=row.address.split('/')[0]
-    if(!Object.hasOwn(base.ids,key) || row.address!==key+'/manager' || !validNative(key,row.native))
+    if(!Object.hasOwn(base.ids,key)) continue
+    if(row.address!==key+'/manager' || !validNative(key,row.native))
       throw Error('invalid manager binding')
     ids[key]=row.native
   }
   const bridge=db.prepare('SELECT native,cwd FROM dsh_routes WHERE project=?').get(project)
-  if(bridge && bridge.native!==ids.dsh) throw Error('invalid manager binding')
+  if(bridge && base.ids.dsh && bridge.native!==ids.dsh) throw Error('invalid manager binding')
   return {project,cwd,ids,dshCwd:bridge?.cwd??cwd}
 }

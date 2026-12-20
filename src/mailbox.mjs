@@ -1,7 +1,8 @@
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 
-export const feedbackAddress='codex/feedback'
+export const legacyFeedback='codex/feedback'
+export const feedbackAddress='codex/support'
 export const homeProject='ai-harness_ask'
 const address = /^(codex|antigravity|dsh)\/[a-z0-9_-]+$/
 const required = s => typeof s === 'string' && s.trim().length > 0
@@ -20,10 +21,12 @@ export class Mailbox {
       );
       CREATE UNIQUE INDEX IF NOT EXISTS one_turn ON jobs(project,recipient)
         WHERE status IN ('dispatching','received','running','uncertain');
-      -- All feedback and ordinary home reviews share one native Codex thread.
+      -- Pre-0.6 attempts must remain on their original native thread.
       CREATE UNIQUE INDEX IF NOT EXISTS one_tool_codex_turn ON jobs((1))
-        WHERE (recipient='${feedbackAddress}' OR (project='${homeProject}' AND recipient='codex/manager'))
+        WHERE (recipient='${legacyFeedback}' OR (project='${homeProject}' AND recipient='codex/manager'))
         AND status IN ('dispatching','received','running','uncertain');
+      CREATE UNIQUE INDEX IF NOT EXISTS one_support_turn ON jobs(recipient)
+        WHERE recipient='${feedbackAddress}' AND status IN ('dispatching','received','running','uncertain');
       CREATE TABLE IF NOT EXISTS workspaces (
         project TEXT PRIMARY KEY, cwd TEXT NOT NULL UNIQUE
       );
@@ -38,12 +41,38 @@ export class Mailbox {
         project TEXT PRIMARY KEY, native TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
         status TEXT NOT NULL, expires INTEGER NOT NULL
       );
-      CREATE TABLE IF NOT EXISTS agy_queue (
+      CREATE TABLE IF NOT EXISTS agy_queue_v3 (
         project TEXT, id TEXT, reason TEXT, observed INTEGER, PRIMARY KEY(project,id)
       );
+      CREATE TABLE IF NOT EXISTS job_events (
+        seq INTEGER PRIMARY KEY, project TEXT, id TEXT, state TEXT, at INTEGER, evidence TEXT
+      );
+      CREATE INDEX IF NOT EXISTS job_history ON job_events(project,id,seq);
+      CREATE UNIQUE INDEX IF NOT EXISTS one_ack ON job_events(project,id) WHERE state='acknowledged';
+      CREATE TRIGGER IF NOT EXISTS job_created AFTER INSERT ON jobs BEGIN
+        INSERT INTO job_events(project,id,state,at) VALUES(new.project,new.id,new.status,unixepoch());
+      END;
+      CREATE TRIGGER IF NOT EXISTS job_changed AFTER UPDATE OF status ON jobs WHEN old.status<>new.status BEGIN
+        INSERT INTO job_events(project,id,state,at,evidence)
+          VALUES(new.project,new.id,new.status,unixepoch(),CASE WHEN new.status='paused' THEN new.receipt END);
+      END;
     `)
   }
   close() { this.db.close() }
+  history({project,id}){
+    return this.db.prepare('SELECT state,at FROM job_events WHERE project=? AND id=? ORDER BY seq').all(project,id)
+  }
+  notices(project,sender){
+    return this.db.prepare(`SELECT j.id FROM jobs j WHERE j.project=? AND j.sender=? AND j.status='done'
+      AND NOT EXISTS (SELECT 1 FROM job_events e WHERE e.project=j.project AND e.id=j.id AND e.state='acknowledged')
+      ORDER BY j.rowid LIMIT 50`).all(project,sender).map(row=>row.id)
+  }
+  ack({project,id,sender}){
+    if(!this.db.prepare("SELECT 1 FROM jobs WHERE project=? AND id=? AND sender=? AND status='done'").get(project,id,sender))
+      throw Error('not completed')
+    this.db.prepare("INSERT OR IGNORE INTO job_events(project,id,state,at) VALUES(?,?,'acknowledged',unixepoch())").run(project,id)
+    return {id,acknowledged:true}
+  }
   bind(project,address,native) {
     this.db.prepare('INSERT INTO bindings VALUES(?,?,?) ON CONFLICT(project,address) DO NOTHING')
       .run(project,address,native)
@@ -53,29 +82,47 @@ export class Mailbox {
   get(project,id) {
     return this.db.prepare('SELECT * FROM jobs WHERE project=? AND id=?').get(project,id)
   }
-  ask({project,id,from,to,body}) {
+  ask({project,id,from,to,body},onCreate) {
     if (![project,id,from,to,body].every(required) || !/^[a-z0-9_-]+$/.test(project)
-      || !address.test(from) || !address.test(to) || (to===feedbackAddress
+      || !address.test(from) || !address.test(to) || ([feedbackAddress,legacyFeedback].includes(to)
         ? !/^ws-[a-f0-9]{64}$/.test(project) || !/^[a-z]+\/s-[a-f0-9]{64}$/.test(from)
         : from.split('/')[0] === to.split('/')[0]))
       throw Error('invalid cross-harness request')
-    this.db.prepare(`INSERT INTO jobs(project,id,sender,recipient,body) VALUES(?,?,?,?,?)
-      ON CONFLICT(project,id) DO NOTHING`).run(project,id,from,to,body)
-    const row = this.get(project,id)
-    if (row.sender !== from || row.recipient !== to || row.body !== body) throw Error('id conflict')
-    return row
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const inserted=this.db.prepare(`INSERT INTO jobs(project,id,sender,recipient,body) VALUES(?,?,?,?,?)
+        ON CONFLICT(project,id) DO NOTHING`).run(project,id,from,to,body)
+      const row = this.get(project,id)
+      if (row.sender !== from || row.recipient !== to || row.body !== body) throw Error('id conflict')
+      if(inserted.changes) onCreate?.(this,row)
+      this.db.exec('COMMIT')
+      return row
+    } catch(error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+  pause({project,id,receipt},evidence){
+    this.db.prepare("UPDATE jobs SET status='paused',receipt=? WHERE project=? AND id=? AND status='queued' AND token IS NULL AND receipt IS ?")
+      .run(evidence,project,id,receipt)
+    return this.get(project,id)
+  }
+  resume({project,id,sender},digest){
+    this.db.prepare("UPDATE jobs SET status='queued' WHERE project=? AND id=? AND sender=? AND status='paused' AND token IS NULL AND json_extract(receipt,'$.digest')=?")
+      .run(project,id,sender,digest)
+    return this.get(project,id)
   }
   hold({project,id,sender}) {
-    this.db.prepare("UPDATE jobs SET status='held' WHERE project=? AND id=? AND sender=? AND status='queued' AND token IS NULL")
+    this.db.prepare("UPDATE jobs SET status='held' WHERE project=? AND id=? AND sender=? AND status IN ('queued','paused') AND token IS NULL")
       .run(project,id,sender)
     return this.get(project,id)
   }
-  claim(project,to,now = Date.now(),id = null) {
+  claim(project,to,now = Date.now(),id = null,receipt = null) {
     return this.db.prepare(`UPDATE OR IGNORE jobs SET status='dispatching',token=?,receipt=NULL
       WHERE rowid=(SELECT rowid FROM jobs WHERE project=? AND recipient=? AND status='queued'
-      AND due<=? ORDER BY rowid LIMIT 1) AND (? IS NULL OR id=?) AND NOT EXISTS
+      AND due<=? ORDER BY rowid LIMIT 1) AND (? IS NULL OR id=?) AND (token IS NOT NULL OR receipt IS ?) AND NOT EXISTS
       (SELECT 1 FROM jobs WHERE project=? AND recipient=? AND status NOT IN ('queued','done','held'))
-      RETURNING *`).get(randomUUID(),project,to,now,id,id,project,to)
+      RETURNING *`).get(randomUUID(),project,to,now,id,id,receipt,project,to)
   }
   // Only retry if the adapter can prove no turn started.
   advance(job,next,value = '') {

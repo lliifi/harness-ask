@@ -33,7 +33,7 @@ export function hook(event){
   const input=toolCall.args??{}
   if(lazy && input.ServerName!=='harness-ask') return {}
   const name=lazy?input.ToolName:toolCall.name.match(/^mcp_harness[-_]ask_(ask_[a-z]+)$/)?.[1]
-  if(!/^ask_(whoami|join|invite|feedback|review|ping|tasks|status|hold|inbox|reconcile|run|audit)$/.test(name)) return {}
+  if(!/^ask_(whoami|join|invite|feedback|review|ping|tasks|status|hold|resume|ack|inbox|reconcile|run|audit)$/.test(name)) return {}
   const raw=lazy?(input.Arguments??{}):input
   const args=typeof raw==='string'?JSON.parse(raw):raw
   if(!validNative('antigravity',conversationId) || (rootConversationId && rootConversationId!==conversationId) ||

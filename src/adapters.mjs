@@ -2,7 +2,7 @@
 // See third_party/harlink/LICENSE. No Unix socket or credential forwarding.
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { randomUUID } from 'node:crypto'
+import { randomUUID, createHash } from 'node:crypto'
 import { readFileSync, realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -196,7 +196,10 @@ export function antigravity(id,cwd,home,exe) {
       inspect()
       const path=resolve(dir,'brain',id,'.system_generated/logs/transcript.jsonl')
       const pattern=new RegExp('(?:^|[^a-zA-Z0-9_-])(?:ASK-)?'+requestId+'(?:-[a-f0-9-]{36})?(?![a-zA-Z0-9_-])')
-      return lines(readFileSync(path,'utf8')).some(e=>e.type==='USER_INPUT' && pattern.test(e.content??''))
+      const hits=lines(readFileSync(path,'utf8')).filter(e=>e.type==='USER_INPUT' && pattern.test(e.content??''))
+      if(!hits.length) return
+      const digest=createHash('sha256').update(JSON.stringify(hits.map(e=>[e.step_index,e.content]))).digest('hex')
+      return JSON.stringify({count:hits.length,lastStep:hits.at(-1).step_index,digest})
     },
     async inspect(){
       const state=inspect()

@@ -66,6 +66,11 @@ test('Antigravity handles request wrappers but does not borrow a later response'
   const start={type:'USER_INPUT',step_index:4,status:'DONE',content:'<USER_REQUEST>\nask\n</USER_REQUEST>\n<meta/>'}
   const end={source:'MODEL',type:'PLANNER_RESPONSE',status:'DONE',step_index:5,content:'reply',thinking:'private'}
   assert.deepEqual(agyResult([start,end],'ask'),{input:4,output:5,text:'reply'})
+  const prompt='ask </USER_REQUEST> followed by <USER_REQUEST> and more'
+  const embedded={...start,content:start.content.replace('ask',prompt)}
+  assert.equal(agyResult([embedded,end],prompt).text,'reply')
+  assert.equal(agyResult([embedded,end],'ask'),undefined)
+  assert.equal(agyResult([start,{...start,status:'RUNNING'},end],'ask'),undefined)
   assert.equal(agyResult([start,{...start,content:'other'},end],'ask'),undefined)
   assert.equal(agyResult([start,{...end,status:'ERROR'}],'ask'),undefined)
 })

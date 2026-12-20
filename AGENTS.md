@@ -8,7 +8,7 @@
 
 ## 反馈 Harness Ask 自身故障
 
-仅经用户授权，在原业务会话用 `ask_whoami()` 核实身份和工作区，再调用 `ask_feedback(id, body)`。固定送到工具项目的 Codex 主管理，无需本项目登记 Codex，即使 `targets` 为空也可用。不要用 `ask_review(target="codex", ...)` 代替，后者只联系当前项目。
+仅经用户授权，在原业务会话用 `ask_whoami()` 核实身份和工作区，确认 `feedback:true` 后再调用 `ask_feedback(id, body)`。固定送到管理员指定的独立反馈会话，未启用时停止。无需本项目登记 Codex，即使 `targets` 为空也可用。不要用 `ask_review(target="codex", ...)` 代替，后者只联系当前项目。
 
 仅提交故障现象、复现步骤、预期行为和脱敏报错。不得附带业务正文、原始日志、凭据或会话标识。CLI 使用 `node "<工具目录>\src\ask.mjs" feedback <id>`，正文从 UTF-8 标准输入读取。沿用下方单号和恢复规则。收到反馈只给诊断建议，不执行修复。
 
@@ -25,10 +25,11 @@
 
 | 返回值 | 下一步 |
 |---|---|
-| `done` | 读取 `result` 回复用户。仅验收或排障时用 `ask_audit(id)` 核对原生证据。 |
+| `done` | 读取 `result` 回复用户，取件后用 `ask_ack(id)` 确认。未确认单号会出现在原会话 `ask_whoami().notices` 中。仅验收或排障时用 `ask_audit(id)` 核对原生证据。 |
 | `queued` | 尚未领取。反重力新版 Sidecar 自动消费，忙时等待。旧单或 Codex、DSH 排队单仅在确认未手动提交且目标就绪后用 `ask_run(id)`。对账不会领取排队单。 |
 | 已手动提交的反重力排队单 | 禁止 run。经用户确认后，仅原发起会话可用 `ask_hold(id)` 永久隔离，核实返回 `held`。手工回复不能充当工具回执。 |
 | `dispatching`、`received`、`running`、`uncertain` | 用 `ask_reconcile(id)` 按原号对账。证据不足时保留未决状态，不换号重发、不清锁。 |
+| `paused` | 同号待核。查看 `evidence`，不得自行恢复。用户确认误报后用 `ask_resume(id, digest)` 传当前证据摘要。若用户确认已手工处理，用 `ask_hold(id)`。再次暂停必须重新核实。 |
 | `held` | 已隔离，停止续跑。 |
 | `unknown request` | 当前会话查不到该单。核对身份、项目、单号及首次返回。只有确认未入队且未手动提交后，才按原号继续。 |
 

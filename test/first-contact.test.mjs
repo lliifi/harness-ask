@@ -72,7 +72,7 @@ test('no UI or pre-registration: exact title, one invitation, recipient joins, o
   reply={input:1,output:2,text:'manual answer'}
   await tick(adapter)
   assert.equal(box.get(project,j.id).result,null)
-  box.db.prepare('UPDATE agy_queue SET observed=0').run()
+  box.db.prepare('UPDATE agy_queue_v3 SET observed=0').run()
   await tick(adapter)
   assert.equal(box.get(project,j.id).status,'uncertain')
   reply={input:1,output:2,text:envelope(received).prefix+' checked'}
@@ -123,7 +123,9 @@ test('legacy backlog is inert, manual collision isolated, busy and offline recov
   assert.equal(calls,0)
   arm(box,j)
   await tick(adapter)
-  assert.equal(box.get(project,j.id).status,'held')
+  assert.equal(box.get(project,j.id).status,'paused')
+  await tick(adapter)
+  assert.equal(box.hold(j).status,'held')
   const other=job('next')
   arm(box,other)
   assert.equal(queueInfo(box,other).reason,'offline')
@@ -138,4 +140,37 @@ test('legacy backlog is inert, manual collision isolated, busy and offline recov
   const claimed=job('claimed')
   box.claim(project,to)
   assert.equal(box.hold(claimed).status,'dispatching')
+})
+test('new job, event and consumption permission commit together, legacy replay stays inert',t=>{
+  const box=new Mailbox()
+  t.after(()=>box.close())
+  const req={project:'test',from:'dsh/manager',to,id:'atomic',body:'question'}
+  assert.throws(()=>box.ask(req,(b,j)=>{arm(b,j);throw Error('interrupted')}),/interrupted/)
+  assert.equal(box.get(req.project,req.id),undefined)
+  assert.equal(box.history(req).length,0)
+  box.ask(req)
+  assert.equal(queueInfo(box,box.ask(req,arm),online).reason,'legacy')
+  assert.equal(queueInfo(box,box.ask({...req,project:'other',id:'fresh'},arm),online).reason,'pending')
+})
+
+test('resume is bound to sender and snapshot, new same-id evidence pauses again',async t=>{
+  const {box,project,job,tick,accept}=await setup(t)
+  await accept()
+  const j=job('possible')
+  arm(box,j)
+  let digest='a'.repeat(64),sends=0
+  const adapter={inspect:async()=>({ready:true}),priorInput:()=>JSON.stringify({digest}),
+    send:async()=>{sends++},collect:async()=>undefined}
+  await tick(adapter)
+  assert.equal(box.resume({...j,sender:'wrong'},digest).status,'paused')
+  assert.equal(box.resume(j,'b'.repeat(64)).status,'paused')
+  assert.equal(box.resume(j,digest).status,'queued')
+  digest='b'.repeat(64)
+  await tick(adapter)
+  assert.equal(box.get(project,j.id).status,'paused')
+  assert.equal(sends,0)
+  box.resume(j,digest)
+  await tick(adapter)
+  await tick(adapter)
+  assert.equal(sends,1)
 })

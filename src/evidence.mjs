@@ -26,11 +26,16 @@ export function dshResult(events, prompt) {
 
 export function agyResult(events, prompt) {
   const user = e => e.type === 'USER_INPUT' && e.status === 'DONE'
-  const start = single(events.filter(e => user(e) &&
-    (e.content?.match(/^<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/)?.[1] ?? e.content) === prompt))
+  const matches = text => {
+    if (text===prompt) return true
+    if (typeof text!=='string' || !text.startsWith('<USER_REQUEST>')) return false
+    const body=text.slice('<USER_REQUEST>'.length).trimStart()
+    return body.startsWith(prompt) && /^\s*<\/USER_REQUEST>(?:\s*<[^>]+>[^]*)?\s*$/.test(body.slice(prompt.length))
+  }
+  const start = single(events.filter(e => user(e) && matches(e.content)))
   if (!start) return
   const rest = events.slice(events.indexOf(start) + 1)
-  const next = rest.findIndex(user)
+  const next = rest.findIndex(e=>e.type==='USER_INPUT')
   const reply = rest.slice(0, next < 0 ? rest.length : next)
     .filter(e => e.type === 'PLANNER_RESPONSE' && e.source === 'MODEL').at(-1)
   if (reply?.status === 'DONE' && reply.step_index > start.step_index)

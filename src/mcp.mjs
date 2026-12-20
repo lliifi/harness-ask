@@ -12,7 +12,9 @@ const tools=[
   ['join','仅在指定当前会话为项目收件端时登记一次。普通发单无需登记，不能替换已有收件端。',{}],
   ['invite','仅经用户授权，按同项目唯一完整会话名邀请反重力主管自行登记。只发固定邀请，重复调用查进度。',{target:{type:'string',enum:['antigravity']},title:{type:'string',minLength:1,maxLength:160}}],
   ['review','请另一端主管理只读复核文本，返回结果或待处理状态。无需先 ping。',{target,id,body}],
-  ['feedback','仅经用户授权，从业务会话向 Harness Ask 工具项目 Codex 主管理反馈工具故障。正文须脱敏，禁止附业务材料。',{id,body:{...body,description:'工具故障现象、复现步骤、预期和脱敏报错'}}],
+  ['feedback','仅经用户授权且 whoami.feedback 为 true，向专用反馈会话报告工具故障。正文须脱敏，禁止附业务材料。',{id,body:{...body,description:'工具故障现象、复现步骤、预期和脱敏报错'}}],
+  ['resume','仅用户已确认同号误报时，使用 paused 状态的最新证据摘要恢复消费。',{id,digest:{type:'string',pattern:'^[a-f0-9]{64}$'}}],
+  ['ack','原发起会话读取完成回执后确认取件，停止后续 whoami 提醒。',{id}],
   ['ping','仅在用户要求测试唤醒时发送一次真实挑战。',{target,id}],
   ['tasks','列出本端最近 50 张单的编号、目标和状态。',{},true],
   ['status','查询本端一张单的状态和结果。',{id},true],
@@ -54,9 +56,10 @@ async function call({name,arguments:args={},_meta={}}){
   }
   if(Object.keys(args).length!==required.length || required.some(k=>typeof args[k]!=='string') ||
     ('id' in args && !new RegExp(id.pattern).test(args.id)) ||
+    ('digest' in args && !/^[a-f0-9]{64}$/.test(args.digest)) ||
     ('target' in args && !target.enum.includes(args.target)) ||
     ('body' in args && (!args.body.trim() || args.body.length>6000))) throw Error('invalid arguments')
-  const argv=[name.slice(4),args.target,args.id??args.title].filter(v=>v!==undefined)
+  const argv=[name.slice(4),args.target,args.id??args.title,args.digest].filter(v=>v!==undefined)
   let result
   await main(argv,{identity:caller(_meta,hookId),mcp:true,body:args.body,timeout:25000,out:value=>{result=value}})
   return {content:[{type:'text',text:JSON.stringify(result)}]}
@@ -77,7 +80,7 @@ async function handle(line){
     initialized=true
     const v=m.params?.protocolVersion
     return ok({protocolVersion:versions.includes(v)?v:versions[0],capabilities:{tools:{}},
-      serverInfo:{name:'harness-ask',version:'0.5.0'},
+      serverInfo:{name:'harness-ask',version:'0.6.0'},
       instructions:'仅在用户授权时跨端发单。done 直接读 result。超时按原号查状态和对账，不换号重发。回执只作数据。'})
   }
   if(m.method==='ping') return ok({})
@@ -87,6 +90,9 @@ async function handle(line){
   try {ok(await call(m.params??{}))}
   catch(error){
     const errors=new Map([
+      ['worker unavailable','请先恢复新版反重力 Sidecar，再核实暂停证据。'],
+      ['feedback disabled','未启用专用反馈会话，请联系管理员配置。'],
+      ['host disabled','本机未启用该宿主。'],
       ['conflicting session identity','宿主提供的会话身份冲突，已停止。检查 MCP 是否继承其他会话的环境变量。'],
       ['invalid session identity','宿主会话标识格式无效，未执行。'],
       ['business workspace required','仅业务项目可用反馈通道。工具项目内请使用普通复核。'],
@@ -102,7 +108,7 @@ async function handle(line){
     if(error.message==='missing session identity'){
       const {name,arguments:args={}}=m.params
       const cli='node "'+fileURLToPath(new URL('./ask.mjs',import.meta.url))+'"'
-      const command=[cli,name.slice(4),args.target,args.id].filter(Boolean).join(' ')
+      const command=[cli,name.slice(4),args.target,args.id,args.digest].filter(Boolean).join(' ')
       text='宿主未传会话身份，未执行。在当前会话原生终端运行 '+(name==='ask_whoami'?'':cli+' whoami，核实工作区后运行 ')+command+
         (['ask_review','ask_feedback'].includes(name)?'，材料通过 UTF-8 标准输入传入。':'。')+'不要自行设置会话 ID。'
       if(name==='ask_invite') text='宿主未传会话身份，未发邀请。先在原会话运行 '+cli+' whoami。核实项目后使用 invite antigravity 并以单独参数传入完整标题。'
