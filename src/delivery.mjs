@@ -42,7 +42,8 @@ export async function deliver(box,job,adapter,{timeout=60000,poll=1500,observe=f
   const {project,id,recipient}=job
   const current=()=>box.get(project,id)
   job=current()
-  if(['done','held','paused'].includes(job.status) || (observe && job.status==='queued')) return job
+  if(['done','paused'].includes(job.status) || (job.status==='held' && !(observe && job.token)) ||
+      (observe && job.status==='queued')) return job
   let owner=false
   try {
     const state=await adapter.inspect()
@@ -50,11 +51,13 @@ export async function deliver(box,job,adapter,{timeout=60000,poll=1500,observe=f
       if(!state.ready) return current()
       const evidence=adapter.priorInput?.(id)
       if(evidence && job.receipt!==String(evidence)) return box.pause(job,String(evidence))
-      const claimed=box.claim(project,recipient,Date.now(),id,job.receipt)
+      const claimed=box.claim(project,recipient,Date.now(),id,job.receipt,true)
       if(!claimed) return current()
-      job=claimed
+      job=box.beginSend(claimed)
+      if(!job) return current()
       owner=true
       await adapter.send(envelope(job).prompt,job.token)
+      if(current().status==='held') return current()
       job=box.advance(job,'received',job.token)
     }
     const sent=envelope(job)
@@ -65,6 +68,10 @@ export async function deliver(box,job,adapter,{timeout=60000,poll=1500,observe=f
       job=current()
       if(job.status==='done' || job.token!==attempt || job.status==='queued') return job
       const result=verify(found,sent)
+      if(job.status==='held'){
+        if(result) box.late(job,result)
+        return job
+      }
       if(result){
         if(job.status!=='running') job=box.advance(job,'running',result.receipt)
         if(job.receipt!==result.receipt) throw Error('conflicting native evidence')
@@ -77,7 +84,7 @@ export async function deliver(box,job,adapter,{timeout=60000,poll=1500,observe=f
     return job
   } catch(error) {
     const latest=current()
-    if(latest.status==='done') return latest
+    if(['done','held'].includes(latest.status)) return latest
     if(owner && latest.token===job.token && latest.status===job.status && latest.status!=='uncertain')
       box.advance(latest,'uncertain','dispatch or verification interrupted')
     throw error

@@ -1,11 +1,13 @@
 import { DatabaseSync } from 'node:sqlite'
-import { randomUUID } from 'node:crypto'
+import { randomUUID,createHash } from 'node:crypto'
 
 export const legacyFeedback='codex/feedback'
 export const feedbackAddress='codex/support'
 export const homeProject='ai-harness_ask'
 const address = /^(codex|antigravity|dsh)\/[a-z0-9_-]+$/
 const required = s => typeof s === 'string' && s.trim().length > 0
+export const decisionKey=j=>createHash('sha256').update(JSON.stringify(
+  [j.project,j.id,j.sender,j.token,j.status,j.receipt])).digest('hex')
 export class Mailbox {
   constructor(path = ':memory:') {
     this.db = new DatabaseSync(path)
@@ -40,6 +42,11 @@ export class Mailbox {
       CREATE TABLE IF NOT EXISTS invitations (
         project TEXT PRIMARY KEY, native TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
         status TEXT NOT NULL, expires INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS invite_owners(project TEXT PRIMARY KEY,sender TEXT,generation TEXT);
+      CREATE TABLE IF NOT EXISTS dispositions(
+        token TEXT PRIMARY KEY,project TEXT,id TEXT,sender TEXT,action TEXT,prior TEXT,at INTEGER,
+        lateReceipt TEXT,lateResult TEXT
       );
       CREATE TABLE IF NOT EXISTS agy_queue_v3 (
         project TEXT, id TEXT, reason TEXT, observed INTEGER, PRIMARY KEY(project,id)
@@ -108,21 +115,53 @@ export class Mailbox {
     return this.get(project,id)
   }
   resume({project,id,sender},digest){
-    this.db.prepare("UPDATE jobs SET status='queued' WHERE project=? AND id=? AND sender=? AND status='paused' AND token IS NULL AND json_extract(receipt,'$.digest')=?")
+    const changed=this.db.prepare("UPDATE jobs SET status='queued' WHERE project=? AND id=? AND sender=? AND status='paused' AND token IS NULL AND json_extract(receipt,'$.digest')=?")
       .run(project,id,sender,digest)
-    return this.get(project,id)
+    return {...this.get(project,id),applied:!!changed.changes}
   }
   hold({project,id,sender}) {
-    this.db.prepare("UPDATE jobs SET status='held' WHERE project=? AND id=? AND sender=? AND status IN ('queued','paused') AND token IS NULL")
+    const changed=this.db.prepare("UPDATE jobs SET status='held' WHERE project=? AND id=? AND sender=? AND status IN ('queued','paused') AND token IS NULL")
       .run(project,id,sender)
-    return this.get(project,id)
+    return {...this.get(project,id),applied:!!changed.changes}
   }
-  claim(project,to,now = Date.now(),id = null,receipt = null) {
-    return this.db.prepare(`UPDATE OR IGNORE jobs SET status='dispatching',token=?,receipt=NULL
+  claim(project,to,now = Date.now(),id = null,receipt = null,prepare=false) {
+    return this.db.prepare(`UPDATE OR IGNORE jobs SET status='dispatching',token=?,receipt=?
       WHERE rowid=(SELECT rowid FROM jobs WHERE project=? AND recipient=? AND status='queued'
       AND due<=? ORDER BY rowid LIMIT 1) AND (? IS NULL OR id=?) AND (token IS NOT NULL OR receipt IS ?) AND NOT EXISTS
       (SELECT 1 FROM jobs WHERE project=? AND recipient=? AND status NOT IN ('queued','done','held'))
-      RETURNING *`).get(randomUUID(),project,to,now,id,id,receipt,project,to)
+      RETURNING *`).get(randomUUID(),prepare?'prepared':null,project,to,now,id,id,receipt,project,to)
+  }
+  beginSend({project,id,token}){
+    return this.db.prepare(`UPDATE jobs SET receipt='sending' WHERE project=? AND id=? AND token=?
+      AND status='dispatching' AND receipt='prepared' RETURNING *`).get(project,id,token)
+  }
+  resolveAttempt({project,id,sender},action,digest){
+    this.db.exec('BEGIN IMMEDIATE')
+    try{
+      const job=this.get(project,id)
+      if(!job?.token || job.sender!==sender || digest!==decisionKey(job)) throw Error('stale attempt')
+      const prepared=job.status==='dispatching' && job.receipt==='prepared'
+      if(action==='recover' && prepared){
+        this.db.prepare("UPDATE jobs SET status='queued',token=NULL,receipt=NULL,due=0 WHERE project=? AND id=?").run(project,id)
+      }else if(action==='abandon' && ['dispatching','received','uncertain'].includes(job.status)){
+        this.db.prepare("UPDATE jobs SET status='held' WHERE project=? AND id=?").run(project,id)
+      }else throw Error('invalid disposition')
+      this.db.prepare('INSERT INTO dispositions(token,project,id,sender,action,prior,at) VALUES(?,?,?,?,?,?,unixepoch())')
+        .run(job.token,project,id,sender,action,JSON.stringify([job.status,job.receipt]))
+      this.db.prepare('INSERT INTO job_events(project,id,state,at,evidence) VALUES(?,?,?,unixepoch(),?)')
+        .run(project,id,action,digest)
+      const result=this.get(project,id)
+      this.db.exec('COMMIT')
+      return result
+    }catch(error){this.db.exec('ROLLBACK');throw error}
+  }
+  late(job,proof){
+    const {token,project,id}=job
+    this.db.prepare(`UPDATE dispositions SET lateReceipt=?,lateResult=? WHERE token=? AND project=?
+      AND id=? AND action='abandon' AND lateReceipt IS NULL`).run(proof.receipt,proof.answer,token,project,id)
+  }
+  lateResult({project,id,token}){
+    return this.db.prepare('SELECT lateResult FROM dispositions WHERE project=? AND id=? AND token=?').get(project,id,token)?.lateResult
   }
   // Only retry if the adapter can prove no turn started.
   advance(job,next,value = '') {

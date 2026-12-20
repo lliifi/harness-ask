@@ -63,7 +63,16 @@ test('stdio MCP isolates caller, exposes tasks and never re-sends a completed pi
   assert.doesNotMatch(results[12].content[0].text,/hidden material|原主管理/)
   const check=new Mailbox(join(local,'managers.sqlite'))
   assert.equal(check.get(project,'original'),undefined)
+  const retry=check.ask({project,id:'paused',from:'codex/manager',to:'antigravity/manager',body:'test'})
+  check.pause(retry,JSON.stringify({digest:'a'.repeat(64)}))
   check.close()
+  writeFileSync(join(local,'sidecar-status.json'),JSON.stringify({at:Date.now(),status:'online',protocol:4}))
+  const cli=(...args)=>spawnSync(process.execPath,['src/ask.mjs',...args],
+    {env:{...env,CODEX_THREAD_ID:threadId},cwd:dir,encoding:'utf8',timeout:5000})
+  assert.equal(cli('resume','paused','b'.repeat(64)).status,1)
+  assert.equal(cli('resume','paused','a'.repeat(64)).status,0)
+  assert.equal(cli('hold','paused').status,0)
+  assert.equal(cli('hold','paused').status,1)
 })
 
 test('shared MCP resolves a business Antigravity sender and replays only its own review',async t=>{
@@ -122,8 +131,9 @@ test('shared MCP resolves a business Antigravity sender and replays only its own
   const callWith=(name,args)=>({method:'tools/call',params:{name,arguments:args}})
   const checks=[{method:'initialize'},callWith('ask_status',args),callWith('ask_status',args),
     callWith('ask_whoami',eager),callWith('ask_status',{...issue(lazy).overwrite.Arguments,id:'different'}),
-    callWith('ask_feedback',{...report,...ticket}),call('ask_status',{id:'issue'},other)]
-  const proc=spawnSync(process.execPath,['src/mcp.mjs'],{env,cwd:dir,encoding:'utf8',timeout:10000,
+    callWith('ask_feedback',{...report,...ticket}),call('ask_status',{id:'issue'},other),
+    call('ask_whoami',issue({name:'mcp_harness-ask_ask_whoami',args:{}}).overwrite,other)]
+  const proc=spawnSync(process.execPath,['src/mcp.mjs'],{env:{...env,ANTIGRAVITY_CONVERSATION_ID:other},cwd:dir,encoding:'utf8',timeout:10000,
     input:checks.map((m,id)=>JSON.stringify({jsonrpc:'2.0',id,...m})).join('\n')+'\n'})
   const results=Object.fromEntries(proc.stdout.trim().split('\n').map(line=>{
     const {id,result}=JSON.parse(line)
@@ -135,4 +145,5 @@ test('shared MCP resolves a business Antigravity sender and replays only its own
   assert.equal(results[4].isError,true)
   assert.equal(JSON.parse(results[5].content[0].text).result,'diagnosis')
   assert.equal(results[6].content[0].text,'unknown request')
+  assert.match(results[7].content[0].text,/冲突/)
 })

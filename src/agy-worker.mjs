@@ -1,5 +1,6 @@
 import {deliver} from './delivery.mjs'
 import {validNative} from './routes.mjs'
+import {randomUUID} from 'node:crypto'
 
 const recipient='antigravity/manager'
 const invitation='Harness Ask 同项目收件邀请。仅当你已获用户指定为本项目反重力主管且确认愿意接收复核单时，调用 ask_join() 登记当前会话。否则请先向用户确认。此邀请不包含业务任务，不要执行或转发业务。'
@@ -18,7 +19,7 @@ const recovery={
   expired:'邀请已过期。确认仍需邀请后重新调用 invite。',
   changed:'目标名称、项目或绑定有变化，停止邀请并核对收件人。'
 }
-export const protocol=3
+export const protocol=4
 export function availability(beat){
   if(beat?.status!=='online') return 'offline'
   if(beat.protocol!==protocol) return 'outdated'
@@ -37,27 +38,47 @@ export function invite(box,{project,cwd,from,ids},title,find,beat){
     return {status:'registered'}
   }
   const current=db.prepare('SELECT * FROM invitations WHERE project=?').get(project)
-  if(current && current.native!==native) throw Error('registration failed or occupied')
-  if(current && !['pending','busy','preflight','expired'].includes(current.status))
+  const replace=current && (['changed','expired'].includes(current.status) ||
+    (current.expires<=Date.now() && ['pending','busy','preflight'].includes(current.status)) ||
+    (current.expires<=Date.now() && current.status==='sent' && current.native!==native))
+  if(current && !replace && current.native!==native) throw Error('registration failed or occupied')
+  if(current && !replace)
     return {status:current.status,...info(current.status)}
   const reason=availability(beat)
   if(reason) return {status:current?.status??'not_sent',...info(reason)}
-  db.prepare('INSERT OR IGNORE INTO workspaces VALUES(?,?)').run(project,cwd)
-  db.prepare(`INSERT INTO invitations VALUES(?,?,?,'pending',?)
-    ON CONFLICT(project) DO UPDATE SET status='pending',expires=excluded.expires,title=excluded.title
-    WHERE native=excluded.native AND status='expired'`).run(project,native,title,Date.now()+300000)
+  db.exec('BEGIN IMMEDIATE')
+  try{
+    if(binding(db,project)) throw Error('registration failed or occupied')
+    if(replace && !db.prepare('DELETE FROM invitations WHERE project=? AND native=? AND status=? AND expires=?')
+      .run(project,current.native,current.status,current.expires).changes) throw Error('stale invitation')
+    db.prepare('INSERT OR IGNORE INTO workspaces VALUES(?,?)').run(project,cwd)
+    db.prepare("INSERT INTO invitations VALUES(?,?,?,'pending',?)").run(project,native,title,Date.now()+300000)
+    db.prepare('INSERT OR REPLACE INTO invite_owners VALUES(?,?,?)').run(project,from,randomUUID())
+    db.exec('COMMIT')
+  }catch(error){db.exec('ROLLBACK');throw error}
   const saved=db.prepare('SELECT native,status FROM invitations WHERE project=?').get(project)
   if(saved.native!==native) throw Error('registration failed or occupied')
   return {status:saved.status,...info(saved.status)}
 }
 
+export function cancelInvite(box,{project,from},title){
+  const result=box.db.prepare(`DELETE FROM invitations WHERE project=? AND title=? AND status IN
+    ('pending','busy','preflight','changed','expired','sent')
+    AND EXISTS(SELECT 1 FROM invite_owners WHERE project=? AND sender=?)
+    AND NOT EXISTS(SELECT 1 FROM bindings WHERE project=? AND address=?) RETURNING status`)
+    .get(project,title,project,from,project,recipient)
+  if(!result) throw Error('stale invitation')
+  return {status:'cancelled',alreadySent:result.status==='sent'}
+}
+
 export async function processInvites(box,find,make){
   const {db}=box
-  const update=db.prepare('UPDATE invitations SET status=? WHERE project=? AND native=? AND status=?')
-  for(const row of db.prepare(`SELECT * FROM invitations JOIN workspaces USING(project)
+  const update=db.prepare(`UPDATE invitations SET status=? WHERE project=? AND native=? AND status=?
+    AND (SELECT generation FROM invite_owners WHERE project=invitations.project) IS ?`)
+  for(const row of db.prepare(`SELECT * FROM invitations JOIN workspaces USING(project) LEFT JOIN invite_owners USING(project)
       WHERE status IN ('pending','busy','preflight')`).all()){
     const {project,native,cwd,title,status}=row
-    const set=value=>update.run(value,project,native,status).changes
+    const set=value=>update.run(value,project,native,status,row.generation).changes
     if(binding(db,project)) {set('changed');continue}
     if(row.expires<=Date.now()){set('expired');continue}
     try{
@@ -68,8 +89,8 @@ export async function processInvites(box,find,make){
       if(!set('dispatching')) continue
       try{
         await adapter.send(invitation)
-        update.run('sent',project,native,'dispatching')
-      }catch{update.run('uncertain',project,native,'dispatching')}
+        update.run('sent',project,native,'dispatching',row.generation)
+      }catch{update.run('uncertain',project,native,'dispatching',row.generation)}
     }catch{set('preflight')}
   }
 }

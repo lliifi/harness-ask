@@ -174,3 +174,38 @@ test('resume is bound to sender and snapshot, new same-id evidence pauses again'
   await tick(adapter)
   assert.equal(sends,1)
 })
+
+test('invite cancellation is owner scoped, stale workers cannot send after renewal',async t=>{
+  const {cancelInvite}=await import('../src/agy-worker.mjs')
+  const {box,ask,find,who,accept,native}=await setup(t)
+  const source=await who()
+  ask()
+  assert.throws(()=>cancelInvite(box,{...source,from:'other'},title),/stale/)
+  let sends=0
+  await processInvites(box,find,()=>({inspect:async()=>{
+    assert.equal(cancelInvite(box,source,title).alreadySent,false)
+    ask()
+    return {ready:true}
+  },send:async()=>{sends++}}))
+  assert.equal(sends,0)
+  await processInvites(box,find,()=>({inspect:async()=>({ready:true}),send:async()=>{sends++}}))
+  assert.equal(sends,1)
+  assert.equal(cancelInvite(box,source,title).alreadySent,true)
+  const other=randomUUID()
+  assert.equal(invite(box,source,'other',()=>other,online).status,'pending')
+  await assert.rejects(accept(native),/occupied/)
+  await accept(other)
+  assert.throws(()=>cancelInvite(box,source,'other'),/stale/)
+})
+
+test('expired sent slot allows a different recipient without resending the original',async t=>{
+  const {box,ask,find,who,accept,native}=await setup(t)
+  ask()
+  await processInvites(box,find,()=>({inspect:async()=>({ready:true}),send:async()=>{}}))
+  box.db.exec('UPDATE invitations SET expires=0')
+  assert.equal(ask().status,'sent')
+  const other=randomUUID()
+  assert.equal(invite(box,await who(),'new manager',()=>other,online).status,'pending')
+  await assert.rejects(accept(native),/occupied/)
+  await accept(other)
+})

@@ -4,11 +4,11 @@ import {fileURLToPath,pathToFileURL} from 'node:url'
 import {join} from 'node:path'
 import {randomBytes} from 'node:crypto'
 import {setTimeout as delay} from 'node:timers/promises'
-import {Mailbox,feedbackAddress,legacyFeedback,homeProject} from './mailbox.mjs'
+import {Mailbox,feedbackAddress,legacyFeedback,homeProject,decisionKey} from './mailbox.mjs'
 import {audit,deliver} from './delivery.mjs'
 import {route,validNative} from './routes.mjs'
 import {codexWorkspace,antigravityWorkspace,findAntigravity,antigravity, codex, dsh, offlineDsh, workspace, launchToken} from './adapters.mjs'
-import {protocol,availability,invite,processInvites,processQueue,arm,queueInfo} from './agy-worker.mjs'
+import {protocol,availability,invite,cancelInvite,processInvites,processQueue,arm,queueInfo} from './agy-worker.mjs'
 
 const root=fileURLToPath(new URL('../',import.meta.url))
 const local=join(root,'.local')
@@ -21,7 +21,7 @@ function health(){
     if(age>=0 && age<100000) return state
   } catch {}
 }
-const usage='node src/ask.mjs join | whoami | invite antigravity <title> | doctor [target] | ping <target> <id> | review <target> <id> (stdin) | feedback <id> (stdin) | status <id> | hold <id> | resume <id> <digest> | ack <id> | watch <id> | audit <id> | run <id> | reconcile <id> | tasks | inbox | stage-sidecar'
+const usage='node src/ask.mjs join | whoami | invite antigravity <title> | doctor [target] | ping <target> <id> | review <target> <id> (stdin) | feedback <id> (stdin) | status <id> | cancel <title> | recover <id> <digest> | abandon <id> <digest> | hold <id> | resume <id> <digest> | ack <id> | watch <id> | audit <id> | run <id> | reconcile <id> | tasks | inbox | stage-sidecar'
 const validId=value=>typeof value==='string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(value)
 const address=name=>name+'/manager'
 
@@ -72,6 +72,16 @@ export async function main(argv,options={}){
   try {
     const summary=j=>{
       const value={id:j.id,status:j.status,recipient:j.recipient,result:j.result,...queueInfo(box,j,health())}
+      if(j.token && ['dispatching','received','uncertain'].includes(j.status)){
+        value.digest=decisionKey(j)
+        value.canRecover=j.status==='dispatching' && j.receipt==='prepared'
+        value.action=value.canRecover?'已确认未调用发送。核准后按本次摘要 recover。':'先按原号 reconcile。仅用户确认放弃且原发送进程已停止后才 abandon，禁止补发。'
+      }
+      if(j.status==='held' && j.token){
+        value.reason='abandoned'
+        value.action='已放弃，不能重发。可按原号 reconcile 检查迟到回执。'
+        value.lateResult=box.lateResult(j)
+      }
       if(j.recipient===feedbackAddress && j.status==='queued'){
         const busy=box.db.prepare("SELECT 1 FROM jobs WHERE recipient=? AND status IN ('dispatching','received','running','uncertain')").get(feedbackAddress)
         value.reason=busy?'blocked':'pending'
@@ -89,6 +99,10 @@ export async function main(argv,options={}){
       && !Object.values(identity).some(v=>v!=null)
     const {project,cwd,ids,from,dshCwd=cwd}=cmd==='sidecar'||admin ? base :
       await route(box,base,identity,lookup,cmd==='join')
+    if(cmd==='cancel'){
+      if(!target || id!==undefined) throw Error(usage)
+      return out(cancelInvite(box,{project,from},target))
+    }
     if(cmd==='invite'){
       if(target!=='antigravity'||!id||extra.length) throw Error('invalid arguments')
       return out(invite(box,{project,cwd,ids,from},id,find,health()))
@@ -167,20 +181,25 @@ export async function main(argv,options={}){
       const to=feedback?(old?.recipient===legacyFeedback?legacyFeedback:feedbackAddress):address(target)
       j=box.ask({project,id,from,to,body},arm)
     }else{
-      if(!['status','hold','resume','ack','run','reconcile','audit','watch'].includes(cmd) || !validId(target) || extra.length ||
-          (cmd==='resume'?!/^[a-f0-9]{64}$/.test(id):id!==undefined)) throw Error(usage)
+      if(!['status','hold','resume','recover','abandon','ack','run','reconcile','audit','watch'].includes(cmd) || !validId(target) || extra.length ||
+          (['resume','recover','abandon'].includes(cmd)?!/^[a-f0-9]{64}$/.test(id):id!==undefined)) throw Error(usage)
       j=box.get(project,target)
       if(!j || j.sender!==from) throw Error('unknown request')
       if(cmd==='status') return out({...summary(j),events:box.history(j)})
       if(cmd==='watch' && ['queued','paused','held'].includes(j.status)) return out(summary(j))
       if(cmd==='ack') return out(box.ack(j))
+      if(cmd==='recover' || cmd==='abandon') return out(summary(box.resolveAttempt(j,cmd,id)))
+      const changed=row=>{
+        if(!row.applied) throw Error('operation not applied')
+        return out(summary(row))
+      }
       if(cmd==='resume'){
         if(j.recipient!==address('antigravity') || !ids.antigravity || availability(health())) throw Error('worker unavailable')
-        return out(summary(box.resume(j,id)))
+        return changed(box.resume(j,id))
       }
       if(cmd==='hold'){
         if(j.sender!==from || j.recipient!==address('antigravity')) throw Error('unknown request')
-        return out(summary(box.hold(j)))
+        return changed(box.hold(j))
       }
     }
     const name=j.recipient.split('/')[0]
@@ -188,7 +207,7 @@ export async function main(argv,options={}){
       if(project===homeProject || j.sender!==from) throw Error('unknown request')
       const destination=j.recipient===legacyFeedback?base.ids.codex:support
       if(!destination) throw Error('feedback disabled')
-      factories.codex=()=>codex(destination,base.cwd,config.codexExe)
+      factories.codex=()=>codex(destination,base.cwd,config.codexExe,j.recipient===feedbackAddress)
     }else if(!ids[name] || !Object.hasOwn(factories,name) || j.recipient!==address(name)) throw Error('unbound recipient')
     if(name==='dsh' && ['audit','reconcile'].includes(cmd) && process.env.ASK_DSH_ARCHIVE==='1'){
       if(!config.dshSessionFolder || !config.dshDecoder) throw Error('missing DSH archive settings')
@@ -208,7 +227,7 @@ export async function main(argv,options={}){
         await delay(15000)
       } while(true)
     }
-    if(['done','held','paused'].includes(j.status)) return out(summary(j))
+    if(['done','held','paused'].includes(j.status) && !(cmd==='reconcile' && j.status==='held' && j.token)) return out(summary(j))
     if(name==='antigravity' && cmd!=='reconcile' && j.status!=='done'){
       // Only the managed sidecar sends. This process never inherits its credentials.
       const until=Date.now()+(options.timeout??60000)

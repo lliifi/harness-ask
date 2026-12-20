@@ -34,29 +34,34 @@ export async function codexWorkspace(threadId,exe='codex'){
   } finally {server.close()}
 }
 
-export function codex(threadId,cwd,exe='codex') {
+export function codexReady(thread,dedicated=false){
+  if(['active','systemError'].includes(thread.status?.type)) return false
+  return thread.turns.at(-1)?.status==='completed' ||
+    (dedicated && thread.turns.length===0 && thread.status?.type==='idle')
+}
+export function codex(threadId,cwd,exe='codex',dedicated=false) {
   let server
   const read = async () => {
     const {thread} = await server.rpc('thread/read',{threadId,includeTurns:true})
     if (thread.id !== threadId || thread.parentThreadId || thread.ephemeral) throw Error('wrong Codex thread')
     workspace(thread.cwd,cwd)
-    return thread.turns
+    return thread
   }
   return {
     close:()=>server?.close(),
     async inspect(){
       server=appServer(120000,exe)
       await server.initialize()
-      const turns = await read()
+      const thread = await read()
       // notLoaded in an independent server is not proof of desktop idleness.
-      return {ready: threadId !== process.env.CODEX_THREAD_ID && turns.at(-1)?.status === 'completed',
-        last:turns.at(-1)?.status ?? 'empty'}
+      return {ready: threadId !== process.env.CODEX_THREAD_ID && codexReady(thread,dedicated),
+        last:thread.turns.at(-1)?.status ?? 'empty'}
     },
     async send(prompt){
       if (threadId === process.env.CODEX_THREAD_ID) throw Error('self delivery')
       await run(exe,['queue','--thread',threadId,'--message',prompt])
     },
-    async collect(prompt){ return codexResult(await read(),prompt) }
+    async collect(prompt){ return codexResult((await read()).turns,prompt) }
   }
 }
 
