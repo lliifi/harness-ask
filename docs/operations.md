@@ -19,7 +19,7 @@
 
 MCP 沿用 CLI 的目标和单号规则。等待回复约 25 秒，另有启动和接口耗时。未完成时按原号对账。调用方由宿主环境或每次调用的会话元数据识别，仅限可信本机客户端。身份冲突或缺失时拒绝执行。DSH 本机共享 MCP 的 callTool 只传工具名和参数，可能缺少 DSH_SESSION_ID，此时在原主管理会话中调用 CLI。禁止把某个主管理的会话 ID 固定到全局配置。
 
-本次注册在 Codex 的 .codex/config.toml、反重力的 .gemini/config/mcp_config.json、DSH 的 profiles/web/cordis.patch.yml。各文件有同目录 .before-ask-1797718597236 备份。需要停用时只移除对应的 harness-ask 注册项，DSH 对应 mcp-server-harness-ask 插入行。反重力 Sidecar 独立管理。注册未写入 DSH 凭据。
+注册前备份客户端配置。可参考本机使用的配置位置 Codex 的 `.codex/config.toml`、反重力的 `.gemini/config/mcp_config.json`、DSH 的 `profiles/web/cordis.patch.yml`。按客户端格式添加名为 `harness-ask` 的 stdio 服务，使用上面的命令和参数，不写入凭据。停用时仅移除该服务。反重力 Sidecar 独立管理。
 
 日常操作见[三端工具速查](../AGENTS.md)。只检查一个目标时运行 `node src/ask.mjs doctor codex`（也可改为 dsh 或 antigravity）。发送到 Codex 时，App Server 和 queue 同用本机绑定的 codexExe。客户端升级导致路径失效时，先在能运行 Codex 的可信终端用 `(Get-Command codex.exe).Source` 核实新路径并更新绑定。未配置该字段时才使用 PATH。
 
@@ -39,7 +39,7 @@ MCP 沿用 CLI 的目标和单号规则。等待回复约 25 秒，另有启动�
 
 CLI 对应命令为 `whoami` 和 `join`。在业务会话内用工具脚本的绝对路径调用。安装更新后重新加载 MCP 服务，工具列表应包含 ask_whoami。旧服务仍在运行时可直接用 CLI。反重力收件端需要重新加载新版 Sidecar。
 
-反重力更新后，在 **Plugins → Installed → MCP Servers → harness-ask → ⋯ → Restart** 单独重启服务。等到 Ready 后展开工具列表。0.3.0 有 10 个工具，包含 ask_whoami 和 ask_join。若仍是 8 个，或仍提示“仅在 AI-harness_ask 原主管理的项目终端执行”，先检查服务进程和注册脚本路径。重新打开对话不会保证重启 stdio 子进程。
+反重力更新后，在 **Plugins → Installed → MCP Servers → harness-ask → ⋯ → Restart** 单独重启服务。等到 Ready 后展开工具列表。0.4.0 应有 12 个工具，包含 ask_invite 和 ask_hold。若缺少这些工具，或仍提示“仅在 AI-harness_ask 原主管理的项目终端执行”，先检查服务进程和注册脚本路径。重新打开对话不会保证重启 stdio 子进程。
 
 反重力共享 MCP 缺少会话身份时，先在可信工具目录运行 `node src/install-agy-hook.mjs` 安装 [PreToolUse 钩子](https://antigravity.google/docs/hooks/)，并按上面的路径重启 harness-ask 加载 0.3.1 或更高版本。安装器保留已存在的用户配置，向 ~/.gemini/config/hooks.json 添加 harness-ask-identity。卸载时只移除该项。钩子会接收共享 MCP 工具调用事件，其他服务的调用直接放行。保持工具目录可信。
 
@@ -53,7 +53,7 @@ CLI 对应命令为 `whoami` 和 `join`。在业务会话内用工具脚本的�
 
 本机配置的可选 dshLaunchFiles 按指定 DSH 会话保存启动文件路径，环境变量优先。令牌只在请求时读取。撤销自动读取时删除对应路径项。不要提交 .local 目录。DSH 跨目录映射不使用工具项目的离线存档。
 
-## 当前机器
+## 宿主与接收进程
 
 反重力由 App 管理的 `harness-ask` Sidecar 接单。它在 App 运行期间读取本项目的 SQLite，使用官方 agentapi，未开放网络端口。它直接运行工作区中的代码，请保持该目录可信。DSH 走已运行的 Web Host，Codex 用本机 CLI 队列。无需启动第二个 DSH Host，也无需全局安装 Harlink。
 
@@ -81,7 +81,7 @@ node src/ask.mjs inbox
 
 ### DSH 本地存档
 
-若 Host 离线或消息已超出最近 32 条，可在本机明确选择存档模式。本机绑定已填写 dshSessionFolder（项目会话父目录）和 dshDecoder（可信 DSH 源码中的 session-persistence-jsonl/src/zstd.ts）。该模式会载入本机的 TypeScript 模块，勿使用他人提供的脚本路径。核实文件头中的原生 ID 和工作区后，只允许 audit、reconcile 读取，不会发单或交换凭据。
+若 Host 离线或消息已超出最近 32 条，可在本机明确选择存档模式。在本机绑定中填写 dshSessionFolder（项目会话父目录）和 dshDecoder（可信 DSH 源码中的 session-persistence-jsonl/src/zstd.ts）。该模式会载入本机的 TypeScript 模块，勿使用他人提供的脚本路径。核实文件头中的原生 ID 和工作区后，只允许 audit、reconcile 读取，不会发单或交换凭据。
 
 ```powershell
 $env:ASK_DSH_ARCHIVE='1'
@@ -95,13 +95,17 @@ Remove-Item Env:ASK_DSH_ARCHIVE
 |---|---|
 | queued | 已持久化。DSH、Codex 就绪后用 `node src/ask.mjs run <id>` 继续。反重力由 Sidecar 自动领取。 |
 | dispatching / received / running / uncertain | 用 `node src/ask.mjs reconcile <id>` 只读查找原尝试的结果。没有证据就保持未决，阻塞同一收件端的下一单。 |
+| held | 永久隔离，保留记录，不再执行。 |
 | done | 直接读取 status 或 inbox。audit 重新核对原生记录和回复内容，不发送。DSH 只取最近 32 条消息，超窗需另行对账。 |
 
 同一请求号不能改变正文或地址。等待窗口通常为 60 秒，超时或退出码 2 不代表远端未启动。退出码 1 后先查 status。禁止为绕过未决状态换号重发、删除数据库或清锁。只在绑定与原请求一致时采信结果。当前没有自动断额改派、撤销与超窗历史分页。
 
 ## 在新环境准备
 
-本版固定服务 AI-harness_ask。首次用 Node 22.22.2 或兼容版本，在项目下创建已被 Git 忽略的 .local/manager-discovery.json。使用精确 ID，按实际安装目录替换示意值。
+以下按 Windows 和 Node.js 22.13+ 说明。仅运行 `npm run demo` 或 `npm test` 可跳过本节。真实接入按以下顺序操作。
+
+1. 在三个宿主中分别打开本工具仓库，选定各自的主管会话。核实三个原生会话标识、主机名和可执行文件路径。缺少任一绑定时不要用占位值启动。
+2. 在工具仓库创建 Git 已忽略的 `.local/manager-discovery.json`。将下方示意值替换为本机实际值。`project` 保持固定，`cwd` 填工具仓库根目录，业务项目通过单独的路由登记。
 
 ```json
 {
@@ -119,6 +123,9 @@ Remove-Item Env:ASK_DSH_ARCHIVE
 }
 ```
 
-Windows 版直接调用 agentapi.bat 指向的可执行文件并传入参数数组。先核对三个会话归属和安装路径。首次连接会将绑定固定到 .local/managers.sqlite，后续改绑会拒绝复用旧信箱。迁移前先完成对账。
+3. Windows 版直接调用 agentapi.bat 指向的可执行文件并传入参数数组。先核对三个会话归属和安装路径。首次连接会将绑定固定到 .local/managers.sqlite，后续改绑会拒绝复用旧信箱。迁移前先完成对账。
 
-`node src/ask.mjs stage-sidecar` 只生成本地清单。经用户允许，再用 `node src/install-sidecar.mjs` 安装至用户的 .gemini/config/sidecars/harness-ask 并启用。已有同名目录或设置时拒绝覆盖。安装器备份原有 config.json，其他配置保留。用反重力 Automations 页面停用 Harness Ask 即可停止自动接单。更新工作区代码后，可在空闲时停用再启用使常驻进程加载新版本。不要用旧备份覆盖其他后续设置。
+4. `node src/ask.mjs stage-sidecar` 只生成本地清单。经用户允许，再用 `node src/install-sidecar.mjs` 安装至用户的 .gemini/config/sidecars/harness-ask 并启用。已有同名目录或设置时拒绝覆盖。安装器备份原有 config.json，其他配置保留。用反重力 Automations 页面停用 Harness Ask 即可停止自动接单。更新工作区代码后，可在空闲时停用再启用使常驻进程加载新版本。不要用旧备份覆盖其他后续设置。
+
+5. 按 [MCP 工具](#mcp-工具)注册并重新加载服务。访问 DSH 前完成 [DSH 授权](#dsh-授权)。运行 `npm run doctor` 检查各端，核对反重力 Sidecar 心跳为 protocol 2。
+6. 回到原业务会话，按[代理操作指南](../AGENTS.md#首次联系)核对身份和收件人。仅在用户授权后执行真实邀请或测试。
