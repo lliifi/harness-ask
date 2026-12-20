@@ -34,16 +34,19 @@ export async function audit(job,adapter) {
 }
 
 // Only the atomic claimant sends. A later invocation observes the original attempt.
-export async function deliver(box,job,adapter,{timeout=60000,poll=1500,observe=false}={}) {
+export async function deliver(box,job,adapter,{timeout=60000,poll=1500,observe=false,background=false}={}) {
   const {project,id,recipient}=job
   const current=()=>box.get(project,id)
   job=current()
-  if(job.status==='done' || (observe && job.status==='queued')) return job
+  if(['done','held'].includes(job.status) || (observe && job.status==='queued')) return job
   let owner=false
   try {
     const state=await adapter.inspect()
     if(job.status==='queued'){
       if(!state.ready) return current()
+      if(adapter.priorInput?.(id)){
+        return box.hold(job)
+      }
       const claimed=box.claim(project,recipient,Date.now(),id)
       if(!claimed) return current()
       job=claimed
@@ -67,7 +70,7 @@ export async function deliver(box,job,adapter,{timeout=60000,poll=1500,observe=f
       if(Date.now()>=deadline) break
       await delay(Math.min(poll,deadline-Date.now()))
     } while(true)
-    if(owner) return box.advance(job,'uncertain','no verified response before timeout')
+    if(owner && !background) return box.advance(job,'uncertain','no verified response before timeout')
     return job
   } catch(error) {
     const latest=current()

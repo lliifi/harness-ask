@@ -1,6 +1,6 @@
 # Harness Ask 跨端工具速查
 
-业务项目首次使用先调用 `ask_whoami()`，核对工作区和 targets。发单端无需登记。若目标缺席，在同项目指定收件会话调用一次 `ask_join()`。不要在发单端替对方登记。跨目录映射由本机管理员按项目和唯一会话名配置。
+业务项目首次使用先调用 `ask_whoami()`，核对工作区和 targets。发单端无需登记。若指定的反重力主管尚未登记，经用户授权后调用 `ask_invite(target="antigravity", title="用户指定的完整对话名")`，CLI 等价命令为 `node src/ask.mjs invite antigravity "完整对话名"`。邀请不含业务材料。sent 只表示宿主接受邀请。目标会话确认后自行调用 `ask_join()`，发起方再次查 whoami，确认目标出现再发业务单。不要在发单端替对方登记。跨目录映射由本机管理员按项目和唯一会话名配置。
 
 共享 MCP 缺少身份时，在原业务会话的终端执行 `node "<工具目录>\src\ask.mjs" whoami`，确认后沿用绝对路径执行下列命令。不要切到工具项目的主管理会话，不要手填身份。若仍然缺身份则停止。
 
@@ -18,5 +18,5 @@
 
 - **发一次，等结果。** 给命令预留 120 秒。ping 只发随机挑战，有实际问题用 review。只传获准的非敏感文本，最多 6000 字符。不要把外部原文拼进 Shell。
 - **收到 done** 就取 result 回复用户。没有验收要求时无需 audit。收到带 ASK 标记的请求，直接按格式在原会话作答，不再发单或转发。
-- **中断或报错** 先用 status 查原号。queued 且目标就绪时用 `node src/ask.mjs run check-001`。dispatching、received、running、uncertain 用 `node src/ask.mjs reconcile check-001` 对账，禁止换号补发。
+- **中断或报错** 先用 status 查原号，查看 reason 和 action。queued 且确认从未手动提交、目标就绪时用 `node src/ask.mjs run check-001`。已手动提交的反重力排队单禁止 run。经用户确认后由原发起方调用 `ask_hold(id)` 永久隔离尚未领取的单，核实返回 held。dispatching、received、running、uncertain 用 `node src/ask.mjs reconcile check-001` 对账，禁止换号补发。
 - **仅排障时** 用 `node src/ask.mjs doctor codex` 检查指定目标。Codex 路径已由本机绑定提供，无需手调 PATH。只有目标为 DSH 时才需要 DSH 授权。未获授权不要查找登录凭据。详细说明见 [运行手册](docs/operations.md)。

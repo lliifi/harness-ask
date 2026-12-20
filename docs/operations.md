@@ -8,6 +8,8 @@
 |---|---|---|
 | ask_whoami | 无 | 返回工作区、当前端、当前会话是否为收件人及可用目标 |
 | ask_join | 无 | 登记当前会话为该项目本端收件人，重复调用不替换 |
+| ask_invite | target, title | 邀请同项目指定反重力主管登记，仅支持 antigravity |
+| ask_hold | id | 原发起会话永久隔离仍未领取、已另行手动处理的反重力单 |
 | ask_review | target, id, body | 提交获准的复核文本 |
 | ask_ping | target, id | 真实唤醒挑战 |
 | ask_tasks / ask_inbox | 无 | 读最近任务或本端已完成回执 |
@@ -20,6 +22,18 @@ MCP 沿用 CLI 的目标和单号规则。等待回复约 25 秒，另有启动�
 本次注册在 Codex 的 .codex/config.toml、反重力的 .gemini/config/mcp_config.json、DSH 的 profiles/web/cordis.patch.yml。各文件有同目录 .before-ask-1797718597236 备份。需要停用时只移除对应的 harness-ask 注册项，DSH 对应 mcp-server-harness-ask 插入行。反重力 Sidecar 独立管理。注册未写入 DSH 凭据。
 
 日常操作见[三端工具速查](../AGENTS.md)。只检查一个目标时运行 `node src/ask.mjs doctor codex`（也可改为 dsh 或 antigravity）。发送到 Codex 时，App Server 和 queue 同用本机绑定的 codexExe。客户端升级导致路径失效时，先在能运行 Codex 的可信终端用 `(Get-Command codex.exe).Source` 核实新路径并更新绑定。未配置该字段时才使用 PATH。
+
+## 无控屏首联与升级
+
+0.4.0 需要发起端加载新版 MCP 或使用新版 CLI，反重力端需要已安装、启用并重新加载的 Sidecar。心跳应有 protocol 2，只有 online 的旧心跳无法证明跨项目队列可用。新版 ask_whoami 的 antigravitySidecar 字段会将旧心跳标为 outdated。升级前核查所有未完成单，特别是曾通过其他路径手动处理的单。不要同时运行新旧消费者。升级后通过 ask_whoami、ask_invite 和 ask_hold 是否均可见确认工具版本。
+
+1. 在原发起会话调用 ask_whoami。若反重力缺席，使用用户指定的完整标题调用 ask_invite。只查询本机反重力索引，严格匹配单工作区、主会话、完整标题和真实目录。无唯一匹配则不投递。邀请不需要发起方先当收件人。
+2. Sidecar 在投递前复核目标，五分钟内等候空闲。原子领取后通过 agentapi 发送固定登记邀请，不含业务单号和正文。重复调用同名 invite 查询进度。过期且未尝试投递的邀请允许重新申请。sent 表示命令成功，dispatching 或 uncertain 时需核查原生记录，不自动重发。目标可拒绝登记。
+3. 目标会话在明确获准后调用 ask_join。发起方确认 targets 已有 antigravity 再提交原单。该流程不支持跨目录自动发现，也不替其他端登记。反重力宿主未运行时，先恢复宿主和 Sidecar。
+4. queued 时看 reason 和 action。offline 或 outdated 需要恢复消费者，busy 会自动复查，preflight 需检查原生目录、对话历史和 agentapi，blocked 需先处理前序单。legacy 表示没有新版消费许可，核对 worker 和 workerAction。已手动处理时经用户确认后用原发起会话执行 hold。仅确认未手动提交且新版在线时才 run。reconcile 不领取 queued。
+5. 消费前发现原生用户输入已包含独立的同号标识时，隔离为 held，保留原记录并允许后续单继续。短单号可能误命中，建议用唯一长单号。历史检查不能杜绝人工并发提交。已领取的请求以原生完整提问、尝试令牌、回复前缀和原生步骤核验结果。received 只证明投递命令返回，done 才能取结果。必要时用 audit 核验证据。手工同号回复不能导入为工具回执。
+
+隔离验收运行 `node --test test/first-contact.test.mjs`。真实验收须使用单独获准的测试项目、全新单号和空闲主管。关闭控屏，确认双方无预先登记或互发消息。执行邀请、目标自主登记、一次 ping、原号查单及 audit，并在原生记录核对只有一次输入。模拟测试不能替代宿主验收。
 
 ## 业务项目
 

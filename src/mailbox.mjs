@@ -28,6 +28,13 @@ export class Mailbox {
         project TEXT, address TEXT, native TEXT UNIQUE NOT NULL,
         PRIMARY KEY(project,address)
       );
+      CREATE TABLE IF NOT EXISTS invitations (
+        project TEXT PRIMARY KEY, native TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
+        status TEXT NOT NULL, expires INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS agy_queue (
+        project TEXT, id TEXT, reason TEXT, observed INTEGER, PRIMARY KEY(project,id)
+      );
     `)
   }
   close() { this.db.close() }
@@ -50,11 +57,16 @@ export class Mailbox {
     if (row.sender !== from || row.recipient !== to || row.body !== body) throw Error('id conflict')
     return row
   }
+  hold({project,id,sender}) {
+    this.db.prepare("UPDATE jobs SET status='held' WHERE project=? AND id=? AND sender=? AND status='queued' AND token IS NULL")
+      .run(project,id,sender)
+    return this.get(project,id)
+  }
   claim(project,to,now = Date.now(),id = null) {
     return this.db.prepare(`UPDATE jobs SET status='dispatching',token=?,receipt=NULL
       WHERE rowid=(SELECT rowid FROM jobs WHERE project=? AND recipient=? AND status='queued'
       AND due<=? ORDER BY rowid LIMIT 1) AND (? IS NULL OR id=?) AND NOT EXISTS
-      (SELECT 1 FROM jobs WHERE project=? AND recipient=? AND status NOT IN ('queued','done'))
+      (SELECT 1 FROM jobs WHERE project=? AND recipient=? AND status NOT IN ('queued','done','held'))
       RETURNING *`).get(randomUUID(),project,to,now,id,id,project,to)
   }
   // Only retry if the adapter can prove no turn started.

@@ -7,7 +7,8 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {Mailbox} from './mailbox.mjs'
 import {audit,deliver} from './delivery.mjs'
 import {route,validNative} from './routes.mjs'
-import {codexWorkspace,antigravityWorkspace,antigravity, codex, dsh, offlineDsh, workspace, launchToken} from './adapters.mjs'
+import {codexWorkspace,antigravityWorkspace,findAntigravity,antigravity, codex, dsh, offlineDsh, workspace, launchToken} from './adapters.mjs'
+import {protocol,availability,invite,processInvites,processQueue,arm,queueInfo} from './agy-worker.mjs'
 
 const root=fileURLToPath(new URL('../',import.meta.url))
 const local=join(root,'.local')
@@ -17,12 +18,12 @@ const heartbeat=join(local,'sidecar-status.json')
 function health(){
   try {
     const state=JSON.parse(readFileSync(heartbeat))
-    if(Date.now()-state.at<100000) return state
+    const age=Date.now()-state.at
+    if(age>=0 && age<100000) return state
   } catch {}
 }
-const usage='node src/ask.mjs join | whoami | doctor [target] | ping <target> <id> | review <target> <id> (stdin) | status <id> | audit <id> | run <id> | reconcile <id> | tasks | inbox | stage-sidecar'
+const usage='node src/ask.mjs join | whoami | invite antigravity <title> | doctor [target] | ping <target> <id> | review <target> <id> (stdin) | status <id> | hold <id> | audit <id> | run <id> | reconcile <id> | tasks | inbox | stage-sidecar'
 const validId=value=>typeof value==='string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(value)
-const summary=({id,status,recipient,result})=>({id,status,recipient,result})
 const address=name=>name+'/manager'
 
 export async function main(argv,options={}){
@@ -62,6 +63,8 @@ export async function main(argv,options={}){
   }
   const box=new Mailbox(join(local,'managers.sqlite'))
   try {
+    const summary=j=>({id:j.id,status:j.status,recipient:j.recipient,result:j.result,...queueInfo(box,j,health())})
+    const find=(title,dir)=>findAntigravity(title,dir,gemini)
     for(const [key,value] of Object.entries(base.ids)) box.bind(homeProject,address(key),value)
     const identity=options.identity??{codex:process.env.CODEX_THREAD_ID,
       antigravity:process.env.ANTIGRAVITY_CONVERSATION_ID,dsh:process.env.DSH_SESSION_ID}
@@ -70,9 +73,14 @@ export async function main(argv,options={}){
       && !Object.values(identity).some(v=>v!=null)
     const {project,cwd,ids,from,dshCwd=cwd}=cmd==='sidecar'||admin ? base :
       await route(box,base,identity,lookup,cmd==='join')
+    if(cmd==='invite'){
+      if(target!=='antigravity'||!id||extra.length) throw Error('invalid arguments')
+      return out(invite(box,{project,cwd,ids,from},id,find,health()))
+    }
     if(['join','whoami'].includes(cmd)){
       const name=from.split('/')[0]
-      return out({cwd,caller:name,registered:ids[name]===identity[name],targets:Object.keys(ids).filter(k=>k!==name)})
+      return out({cwd,caller:name,registered:ids[name]===identity[name],targets:Object.keys(ids).filter(k=>k!==name),
+        antigravitySidecar:availability(health())??'online'})
     }
     const factories={
       codex:()=>codex(ids.codex,cwd,config.codexExe),
@@ -89,7 +97,7 @@ export async function main(argv,options={}){
           adapter=make()
           const state=await adapter.inspect()
           const sidecar=name==='antigravity'?health():undefined
-          if(sidecar?.status==='online') state.ready=state.idle
+          if(name==='antigravity') state.ready=!availability(sidecar) && state.idle
           out({name,...state,sidecar})
         }
         catch(e){out({name,ready:false,error:e.message})}
@@ -103,28 +111,18 @@ export async function main(argv,options={}){
     if(cmd==='sidecar'){
       function beat(status){
         const tmp=heartbeat+'.'+process.pid
-        writeFileSync(tmp,JSON.stringify({at:Date.now(),status}))
+        writeFileSync(tmp,JSON.stringify({at:Date.now(),status,protocol}))
         renameSync(tmp,heartbeat)
       }
-      const state=await factories.antigravity().inspect().catch(()=>null)
-      if(!state?.hosted){
-        beat(state?'missing host environment':'metadata check failed')
+      if(!process.env.ANTIGRAVITY_LS_ADDRESS || !process.env.ANTIGRAVITY_CSRF_TOKEN){
+        beat('missing host environment')
         throw Error('sidecar preflight failed')
       }
-      const next=box.db.prepare(`SELECT j.*,b.native,w.cwd FROM jobs j
-        JOIN bindings b ON b.project=j.project AND b.address=j.recipient
-        LEFT JOIN workspaces w ON w.project=j.project
-        WHERE j.recipient=? AND j.status!='done' AND j.rowid=(
-          SELECT min(rowid) FROM jobs WHERE project=j.project AND recipient=j.recipient AND status!='done')
-        ORDER BY j.rowid`)
+      const make=(native,dir)=>antigravity(native,dir,gemini,config.agentApiExe)
       for(;;){
         beat('online')
-        for(const j of next.all(address('antigravity'))){
-          try {
-            const dir=j.project===homeProject?root:j.cwd
-            await deliver(box,j,antigravity(j.native,dir,gemini,config.agentApiExe),{timeout:j.status==='queued'?60000:0})
-          } catch {console.error('Antigravity delivery pending verification')}
-        }
+        await processInvites(box,find,make)
+        await processQueue(box,homeProject,root,make)
         await delay(3000)
       }
     }
@@ -142,11 +140,16 @@ export async function main(argv,options={}){
         if(!body || body.startsWith('ping:') || body.length>6000 || body.includes('\0')) throw Error('invalid review material')
       }
       j=box.ask({project,id,from,to:address(target),body})
+      if(!old) arm(box,j)
     }else{
-      if(!['status','run','reconcile','audit'].includes(cmd) || !validId(target) || id!==undefined) throw Error(usage)
+      if(!['status','hold','run','reconcile','audit'].includes(cmd) || !validId(target) || id!==undefined) throw Error(usage)
       j=box.get(project,target)
       if(!j || ((options.mcp || project!==homeProject) && j.sender!==from)) throw Error('unknown request')
       if(cmd==='status') return out(summary(j))
+      if(cmd==='hold'){
+        if(j.sender!==from || j.recipient!==address('antigravity')) throw Error('unknown request')
+        return out(summary(box.hold(j)))
+      }
     }
     const name=j.recipient.split('/')[0]
     if(!Object.hasOwn(factories,name) || j.recipient!==address(name)) throw Error('unbound recipient')
@@ -156,12 +159,13 @@ export async function main(argv,options={}){
       factories.dsh=()=>offlineDsh(ids.dsh,dshCwd,config.dshSessionFolder,config.dshDecoder)
     }
     if(cmd==='audit') return out(await audit(j,factories[name]()))
-    if(j.status==='done') return out(summary(j))
+    if(['done','held'].includes(j.status)) return out(summary(j))
     if(name==='antigravity' && cmd!=='reconcile' && j.status!=='done'){
       // Only the managed sidecar sends. This process never inherits its credentials.
       const until=Date.now()+(options.timeout??60000)
-      if(health()?.status!=='online') console.error('waiting for managed sidecar')
-      while(Date.now()<until && !['done','uncertain'].includes(j.status)){
+      if(cmd==='run' && !availability(health())) arm(box,j)
+      if(queueInfo(box,j,health()).reason==='legacy') return out(summary(j))
+      while(!availability(health()) && Date.now()<until && !['done','held','uncertain'].includes(j.status)){
         await delay(1000)
         j=box.get(project,j.id)
       }

@@ -165,6 +165,22 @@ function conversation(id,dir){
         hosted:Boolean(process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN)}
     } finally { db.close() }
 }
+export function findAntigravity(title,cwd,home){
+  if(typeof title!=='string'||!title.trim()||title.length>160||/[\x00-\x1f]/.test(title))
+    throw Error('invalid arguments')
+  const dir=resolve(home,'antigravity')
+  const db=new DatabaseSync(resolve(dir,'conversation_summaries.db'),{readOnly:true})
+  try{
+    const matches=db.prepare('SELECT conversation_id FROM conversation_summaries WHERE title=?').all(title)
+      .filter(({conversation_id:id})=>{
+        try {workspace(conversation(id,dir).cwd,cwd);return true}
+        catch {return false}
+      })
+    if(matches.length!==1) throw Error('no unique project conversation')
+    return matches[0].conversation_id
+  }finally{db.close()}
+}
+
 export function antigravityWorkspace(id,home){
   return conversation(id,resolve(home,'antigravity')).cwd
 }
@@ -176,6 +192,12 @@ export function antigravity(id,cwd,home,exe) {
     return state
   }
   return {
+    priorInput(requestId){
+      inspect()
+      const path=resolve(dir,'brain',id,'.system_generated/logs/transcript.jsonl')
+      const pattern=new RegExp('(?:^|[^a-zA-Z0-9_-])(?:ASK-)?'+requestId+'(?:-[a-f0-9-]{36})?(?![a-zA-Z0-9_-])')
+      return lines(readFileSync(path,'utf8')).some(e=>e.type==='USER_INPUT' && pattern.test(e.content??''))
+    },
     async inspect(){
       const state=inspect()
       if(state.hosted) await run(exe,['agentapi','get-conversation-metadata',id])

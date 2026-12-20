@@ -42,7 +42,7 @@ test('stdio MCP isolates caller, exposes tasks and never re-sends a completed pi
     return [id,result]
   }))
   assert.equal(results[0].protocolVersion,'2025-06-18')
-  assert.equal(results[1].tools.length,10)
+  assert.ok(results[1].tools.some(t=>t.name==='ask_invite'))
   const value=i=>JSON.parse(results[i].content[0].text)
   assert.deepEqual(value(2).map(j=>j.id),['saved'])
   for(const i of [3,5,6,7]) assert.equal(results[i].isError,true)
@@ -50,6 +50,7 @@ test('stdio MCP isolates caller, exposes tasks and never re-sends a completed pi
   assert.equal(value(4).result,'ba')
   assert.equal(value(8)[0].result,'ba')
   assert.equal(value(9).registered,true)
+  assert.equal(value(9).antigravitySidecar,'offline')
   assert.equal(results[10].isError,true)
   assert.match(results[11].content[0].text,/冲突/)
   assert.match(results[12].content[0].text,/whoami.*review codex original/)

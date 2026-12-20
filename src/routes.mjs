@@ -56,6 +56,11 @@ async function workspaceRoute(box,base,name,native,lookup,join,expected,projectD
   if(join){
     db.exec('BEGIN IMMEDIATE')
     try {
+      if(name==='antigravity'){
+        const pending=db.prepare(`SELECT native FROM invitations WHERE project=? AND
+          status NOT IN ('changed','expired') AND expires>?`).get(project,Date.now())
+        if(pending && pending.native!==native) throw Error('different invited conversation')
+      }
       db.prepare('INSERT OR IGNORE INTO workspaces VALUES(?,?)').run(project,cwd)
       box.bind(project,name+'/manager',native)
       if(projectDir){
