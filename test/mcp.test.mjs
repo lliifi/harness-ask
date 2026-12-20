@@ -31,7 +31,9 @@ test('stdio MCP isolates caller, exposes tasks and never re-sends a completed pi
     tool('ask_ping',{id:'new',target:'dsh'},{}),tool('ask_status',{id:'saved',from:'codex'}),
     tool('ask_review',{id:'new',target:'codex',body:'test'}),tool('ask_inbox'),
     tool('ask_whoami'),tool('ask_join',{threadId}),tool('ask_whoami',{},{threadId,conversationId:randomUUID()}),
-    tool('ask_review',{id:'original',target:'codex',body:'hidden material'},{})]
+    tool('ask_review',{id:'original',target:'codex',body:'hidden material'},{}),
+    tool('ask_feedback',{id:'issue',body:'private report'},{}),
+    tool('ask_feedback',{id:'issue',body:'report',target:'codex'})]
   const env={...process.env}
   for(const k of ['CODEX_THREAD_ID','DSH_SESSION_ID','ANTIGRAVITY_CONVERSATION_ID','ASK_DSH_TOKEN','ASK_DSH_URL_FILE']) delete env[k]
   const child=spawnSync(process.execPath,['src/mcp.mjs'],{env,cwd:dir,encoding:'utf8',timeout:10000,
@@ -43,6 +45,10 @@ test('stdio MCP isolates caller, exposes tasks and never re-sends a completed pi
   }))
   assert.equal(results[0].protocolVersion,'2025-06-18')
   assert.ok(results[1].tools.some(t=>t.name==='ask_invite'))
+  assert.deepEqual(results[1].tools.find(t=>t.name==='ask_feedback').inputSchema.required,['id','body'])
+  assert.match(results[13].content[0].text,/feedback issue.*UTF-8/)
+  assert.doesNotMatch(results[13].content[0].text,/private report/)
+  assert.match(results[14].content[0].text,/invalid arguments/)
   const value=i=>JSON.parse(results[i].content[0].text)
   assert.deepEqual(value(2).map(j=>j.id),['saved'])
   for(const i of [3,5,6,7]) assert.equal(results[i].isError,true)
@@ -81,6 +87,8 @@ test('shared MCP resolves a business Antigravity sender and replays only its own
   const {from}=await route(box,base,{antigravity:conversationId},()=>cwd)
   box.ask({project,from,id:'original',to:'codex/manager',body:'review'})
   box.advance(box.advance(box.claim(project,'codex/manager'),'running','proof'),'done','saved')
+  box.ask({project,from,id:'issue',to:'codex/feedback',body:'report'})
+  box.advance(box.advance(box.claim(project,'codex/feedback'),'running','proof'),'done','diagnosis')
   box.close()
   const env={...process.env,HOME:dir,USERPROFILE:dir}
   for(const k of ['CODEX_THREAD_ID','DSH_SESSION_ID','ANTIGRAVITY_CONVERSATION_ID']) delete env[k]
@@ -108,9 +116,13 @@ test('shared MCP resolves a business Antigravity sender and replays only its own
   assert.equal(issue(lazy,other).decision,'deny')
   const args=issue(lazy).overwrite.Arguments
   const eager=issue({name:'mcp_harness-ask_ask_whoami',args:{}}).overwrite
+  assert.ok(issue({name:'mcp_harness-ask_ask_invite',args:{target:'antigravity',title:'Manager'}}).overwrite.askTicket)
+  const report={id:'issue',body:'report'}
+  const ticket=issue({name:'mcp_harness-ask_ask_feedback',args:report}).overwrite
   const callWith=(name,args)=>({method:'tools/call',params:{name,arguments:args}})
   const checks=[{method:'initialize'},callWith('ask_status',args),callWith('ask_status',args),
-    callWith('ask_whoami',eager),callWith('ask_status',{...issue(lazy).overwrite.Arguments,id:'different'})]
+    callWith('ask_whoami',eager),callWith('ask_status',{...issue(lazy).overwrite.Arguments,id:'different'}),
+    callWith('ask_feedback',{...report,...ticket}),call('ask_status',{id:'issue'},other)]
   const proc=spawnSync(process.execPath,['src/mcp.mjs'],{env,cwd:dir,encoding:'utf8',timeout:10000,
     input:checks.map((m,id)=>JSON.stringify({jsonrpc:'2.0',id,...m})).join('\n')+'\n'})
   const results=Object.fromEntries(proc.stdout.trim().split('\n').map(line=>{
@@ -121,4 +133,6 @@ test('shared MCP resolves a business Antigravity sender and replays only its own
   assert.equal(results[2].isError,true)
   assert.equal(JSON.parse(results[3].content[0].text).caller,'antigravity')
   assert.equal(results[4].isError,true)
+  assert.equal(JSON.parse(results[5].content[0].text).result,'diagnosis')
+  assert.equal(results[6].content[0].text,'unknown request')
 })

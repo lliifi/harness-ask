@@ -4,7 +4,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url'
 import {join} from 'node:path'
 import {randomBytes} from 'node:crypto'
 import {setTimeout as delay} from 'node:timers/promises'
-import {Mailbox} from './mailbox.mjs'
+import {Mailbox,feedbackAddress,homeProject} from './mailbox.mjs'
 import {audit,deliver} from './delivery.mjs'
 import {route,validNative} from './routes.mjs'
 import {codexWorkspace,antigravityWorkspace,findAntigravity,antigravity, codex, dsh, offlineDsh, workspace, launchToken} from './adapters.mjs'
@@ -12,7 +12,6 @@ import {protocol,availability,invite,processInvites,processQueue,arm,queueInfo} 
 
 const root=fileURLToPath(new URL('../',import.meta.url))
 const local=join(root,'.local')
-const homeProject='ai-harness_ask'
 const file=join(local,'manager-discovery.json')
 const heartbeat=join(local,'sidecar-status.json')
 function health(){
@@ -22,12 +21,13 @@ function health(){
     if(age>=0 && age<100000) return state
   } catch {}
 }
-const usage='node src/ask.mjs join | whoami | invite antigravity <title> | doctor [target] | ping <target> <id> | review <target> <id> (stdin) | status <id> | hold <id> | audit <id> | run <id> | reconcile <id> | tasks | inbox | stage-sidecar'
+const usage='node src/ask.mjs join | whoami | invite antigravity <title> | doctor [target] | ping <target> <id> | review <target> <id> (stdin) | feedback <id> (stdin) | status <id> | hold <id> | audit <id> | run <id> | reconcile <id> | tasks | inbox | stage-sidecar'
 const validId=value=>typeof value==='string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(value)
 const address=name=>name+'/manager'
 
 export async function main(argv,options={}){
-  const [cmd,target,id,...extra]=argv
+  const feedback=argv[0]==='feedback'
+  const [cmd,target,id,...extra]=feedback?['feedback',undefined,...argv.slice(1)]:argv
   const out=options.out??(value=>console.log(JSON.stringify(value)))
   if(!cmd || ['help','--help','-h'].includes(cmd)){
     console.log(usage)
@@ -127,9 +127,14 @@ export async function main(argv,options={}){
       }
     }
     let j
-    if(cmd==='ping' || cmd==='review'){
-      if(!Object.hasOwn(factories,target) || !validId(id) || extra.length) throw Error(usage)
-      if(!ids[target]) throw Error('recipient not registered')
+    if(cmd==='ping' || cmd==='review' || feedback){
+      if(!validId(id) || extra.length) throw Error(usage)
+      if(feedback){
+        if(project===homeProject) throw Error('business workspace required')
+      }else{
+        if(!Object.hasOwn(factories,target)) throw Error(usage)
+        if(!ids[target]) throw Error('recipient not registered')
+      }
       const old=box.get(project,id)
       let body
       if(cmd==='ping'){
@@ -139,7 +144,7 @@ export async function main(argv,options={}){
         body=(options.body??readFileSync(0,'utf8')).trim()
         if(!body || body.startsWith('ping:') || body.length>6000 || body.includes('\0')) throw Error('invalid review material')
       }
-      j=box.ask({project,id,from,to:address(target),body})
+      j=box.ask({project,id,from,to:feedback?feedbackAddress:address(target),body})
       if(!old) arm(box,j)
     }else{
       if(!['status','hold','run','reconcile','audit'].includes(cmd) || !validId(target) || id!==undefined) throw Error(usage)
@@ -152,7 +157,10 @@ export async function main(argv,options={}){
       }
     }
     const name=j.recipient.split('/')[0]
-    if(!Object.hasOwn(factories,name) || j.recipient!==address(name)) throw Error('unbound recipient')
+    if(j.recipient===feedbackAddress){
+      if(project===homeProject || j.sender!==from) throw Error('unknown request')
+      factories.codex=()=>codex(base.ids.codex,base.cwd,config.codexExe)
+    }else if(!Object.hasOwn(factories,name) || j.recipient!==address(name)) throw Error('unbound recipient')
     if(name==='dsh' && ['audit','reconcile'].includes(cmd) && process.env.ASK_DSH_ARCHIVE==='1'){
       if(!config.dshSessionFolder || !config.dshDecoder) throw Error('missing DSH archive settings')
       if(project!==homeProject) throw Error('archive unavailable for this workspace')

@@ -1,6 +1,8 @@
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 
+export const feedbackAddress='codex/feedback'
+export const homeProject='ai-harness_ask'
 const address = /^(codex|antigravity|dsh)\/[a-z0-9_-]+$/
 const required = s => typeof s === 'string' && s.trim().length > 0
 export class Mailbox {
@@ -18,6 +20,10 @@ export class Mailbox {
       );
       CREATE UNIQUE INDEX IF NOT EXISTS one_turn ON jobs(project,recipient)
         WHERE status IN ('dispatching','received','running','uncertain');
+      -- All feedback and ordinary home reviews share one native Codex thread.
+      CREATE UNIQUE INDEX IF NOT EXISTS one_tool_codex_turn ON jobs((1))
+        WHERE (recipient='${feedbackAddress}' OR (project='${homeProject}' AND recipient='codex/manager'))
+        AND status IN ('dispatching','received','running','uncertain');
       CREATE TABLE IF NOT EXISTS workspaces (
         project TEXT PRIMARY KEY, cwd TEXT NOT NULL UNIQUE
       );
@@ -49,7 +55,9 @@ export class Mailbox {
   }
   ask({project,id,from,to,body}) {
     if (![project,id,from,to,body].every(required) || !/^[a-z0-9_-]+$/.test(project)
-      || !address.test(from) || !address.test(to) || from.split('/')[0] === to.split('/')[0])
+      || !address.test(from) || !address.test(to) || (to===feedbackAddress
+        ? !/^ws-[a-f0-9]{64}$/.test(project) || !/^[a-z]+\/s-[a-f0-9]{64}$/.test(from)
+        : from.split('/')[0] === to.split('/')[0]))
       throw Error('invalid cross-harness request')
     this.db.prepare(`INSERT INTO jobs(project,id,sender,recipient,body) VALUES(?,?,?,?,?)
       ON CONFLICT(project,id) DO NOTHING`).run(project,id,from,to,body)
@@ -63,7 +71,7 @@ export class Mailbox {
     return this.get(project,id)
   }
   claim(project,to,now = Date.now(),id = null) {
-    return this.db.prepare(`UPDATE jobs SET status='dispatching',token=?,receipt=NULL
+    return this.db.prepare(`UPDATE OR IGNORE jobs SET status='dispatching',token=?,receipt=NULL
       WHERE rowid=(SELECT rowid FROM jobs WHERE project=? AND recipient=? AND status='queued'
       AND due<=? ORDER BY rowid LIMIT 1) AND (? IS NULL OR id=?) AND NOT EXISTS
       (SELECT 1 FROM jobs WHERE project=? AND recipient=? AND status NOT IN ('queued','done','held'))

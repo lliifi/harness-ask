@@ -11,6 +11,7 @@
 | ask_invite | target, title | 邀请同项目指定反重力主管登记，仅支持 antigravity |
 | ask_hold | id | 原发起会话永久隔离仍未领取、已另行手动处理的反重力单 |
 | ask_review | target, id, body | 提交获准的复核文本 |
+| ask_feedback | id, body | 从业务会话向工具项目的 Codex 主管理提交脱敏故障报告 |
 | ask_ping | target, id | 真实唤醒挑战 |
 | ask_tasks / ask_inbox | 无 | 读最近任务或本端已完成回执 |
 | ask_status / ask_audit | id | 查本地状态或核实原生证据 |
@@ -22,6 +23,14 @@ MCP 沿用 CLI 的目标和单号规则。等待回复约 25 秒，另有启动�
 注册前备份客户端配置。可参考本机使用的配置位置 Codex 的 `.codex/config.toml`、反重力的 `.gemini/config/mcp_config.json`、DSH 的 `profiles/web/cordis.patch.yml`。按客户端格式添加名为 `harness-ask` 的 stdio 服务，使用上面的命令和参数，不写入凭据。停用时仅移除该服务。反重力 Sidecar 独立管理。
 
 日常操作见[三端工具速查](../AGENTS.md)。只检查一个目标时运行 `node src/ask.mjs doctor codex`（也可改为 dsh 或 antigravity）。发送到 Codex 时，App Server 和 queue 同用本机绑定的 codexExe。客户端升级导致路径失效时，先在能运行 Codex 的可信终端用 `(Get-Command codex.exe).Source` 核实新路径并更新绑定。未配置该字段时才使用 PATH。
+
+## 工具故障反馈
+
+0.5.0 新增 `ask_feedback`。更新发起端的工具目录并重启对应 MCP 服务，确认列表有 13 个工具。CLI 直接使用新版脚本。反馈走 Codex 队列，不依赖反重力 Sidecar。发起端仍须通过原生身份核验，DSH 仍需有效的本机授权。
+
+在原业务会话按[反馈指南](../AGENTS.md#反馈-harness-ask-自身故障)操作。禁止指定收件地址、项目或会话。反馈正文会写入本地信箱及工具主管理的原生对话，发送前由发起方脱敏。工具不会自动识别敏感内容。回复仅供诊断，不表示已修复。
+
+回执地址为 `codex/feedback`。从原会话用 `ask_status(id)` 查询。所有项目的反馈与发往工具项目 Codex 主管理的普通单共用一个执行名额。目标忙或存在未决单时可能保持 `queued`，没有后台自动重试。待目标空闲、前序单完成后由原会话用 `ask_run(id)` 续跑。已开始的单用 `ask_reconcile(id)` 对账。不要换号或通过其他项目转发。
 
 ## 无控屏首联与升级
 
